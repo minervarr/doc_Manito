@@ -1,0 +1,53 @@
+% SPDX-License-Identifier: AGPL-3.0-or-later
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[hidelinks]{hyperref}
+\newcommand{\code}[1]{\texttt{#1}}
+\title{Manito: which font \code{Text()} uses}
+\author{Minervarr}
+\date{2026-12-19}
+\begin{document}
+\maketitle
+
+\section{What is drawn}
+\code{Text("...", size)} turns each glyph of a font into a path, so the renderer
+fills it like any other shape. The outlines come from the font engine's
+\code{font\_core} (one cache per font file for the whole run); HarfBuzz does the
+shaping (kerning, ligatures, right-to-left) when it was found at build time.
+
+\section{Choosing the font}
+The first rule that gives a file wins.
+\begin{enumerate}
+  \item \textbf{\code{MANITO\_FONT=/path/to/font.ttf}} (or \code{.otf}). Used as
+        given, with no checks. This is the way to force a face, for example
+        \code{MANITO\_FONT=/usr/share/fonts/liberation/LiberationSerif-Regular.ttf manito -q h Scene}.
+  \item The system serif, as fontconfig ranks it (\code{fc-match -s serif}),
+        skipping every face that is unsuitable for Latin text:
+        \begin{itemize}
+          \item monospaced or dual-width (fontconfig \code{spacing} of 90, 100 or
+                110); the CJK serif IPAMincho, which is what \code{fc-match serif}
+                returns on some systems, is dual width and made titles look
+                monospaced;
+          \item CJK faces (language list contains \code{ja}, \code{ko} or
+                \code{zh});
+          \item faces that do not list English.
+        \end{itemize}
+  \item The Latin Modern Roman bundled with the font-engine submodule
+        (\code{framework/vulkan\_font\_engine/tools/atlas\_gen/fonts/lmroman10-regular.otf}),
+        when the build found it.
+  \item \code{fc-match} by name: Latin Modern Roman, DejaVu Serif, Liberation
+        Serif (the answer counts only if the family is the one asked for).
+  \item A short list of common font files.
+\end{enumerate}
+If nothing is found, \code{Text()} fails with ``no usable font (set MANITO\_FONT
+to a .ttf/.otf)''.
+
+\section{Tests}
+\code{tex\_font\_select\_test} checks the selection without fontconfig: the
+candidates are injected into \code{select\_font()} and a monospaced, dual-width,
+CJK or non-Latin candidate must be rejected. \code{m3\_fibonacci} pins
+\code{MANITO\_FONT} to IPAMincho because the Manim reference frames were drawn
+with it; the check is skipped when that font is not installed.
+\end{document}

@@ -1,0 +1,171 @@
+% SPDX-License-Identifier: AGPL-3.0-or-later
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage[hidelinks]{hyperref}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Manito part files (\code{.manitoparte})\\\large Resumable, mergeable exports}
+\author{Minervarr}
+\date{2026-12-19}
+
+\begin{document}
+\maketitle
+
+\section{Why}
+A long export (4K60 of a long scene) takes hours and dies if the machine is
+interrupted. The model is musicAudioCreator's \code{.brava} (docs/24): split
+the slow part into pieces, keep each piece losslessly with a hash per unit of
+work, verify, and run the cheap last step once on one machine. Here the slow
+part is rendering and the cheap last step is the video encode. Parts never
+contain an encoded (lossy, hardware-dependent) stream: only exact RGBA8 frames.
+
+The extension is a single constant, \code{manito::parte::kExtension} in
+\code{parte/include/manito/parte/parte.hh} (working name
+\code{.manitoparte}; the author picks the final one).
+
+\section{Byte layout (format version 1)}
+All integers are little endian.
+\begin{center}\small
+\begin{tabular}{@{}rrll@{}}
+\toprule
+offset & bytes & field & meaning\\
+\midrule
+0  & 8  & magic & \code{MANITOPT}\\
+8  & 4  & version & 1\\
+12 & 4  & $L$ & manifest length\\
+16 & $L$ & manifest & UTF-8, \code{key=value\textbackslash n} lines, fixed order\\
+16+$L$ & 32 & manifest hash & SHA-256 of the manifest bytes\\
+\midrule
+\multicolumn{4}{@{}l}{then one record per frame, in order, until the end of the file:}\\
+0  & 4  & \code{FRAM} & record magic\\
+4  & 8  & index & absolute frame number (first, first+1, \dots)\\
+12 & 1  & method & 0 = raw RGBA8, 1 = zlib (level 6)\\
+13 & 4  & raw\_len & $width\cdot height\cdot 4$\\
+17 & 4  & stored\_len & payload size\\
+21 & 32 & frame hash & SHA-256 of the \emph{raw} RGBA8 bytes\\
+53 & stored\_len & payload & zlib stream, or raw if zlib did not shrink it\\
+\bottomrule
+\end{tabular}
+\end{center}
+Manifest keys: \code{scene}, \code{scene\_hash}, \code{width}, \code{height},
+\code{fps}, \code{quality} (\code{l m h p k} or \code{custom}), \code{pixels}
+(\code{rgba8;fill\_grid=4;path=ordered}), \code{total\_frames}, \code{part},
+\code{parts}, \code{first\_frame}, \code{end\_frame} (half open),
+\code{manito\_version}, \code{framework\_version} (\code{git describe} at
+configure time), \code{fingerprint} (Vulkan vendor id, device id, device name,
+driver name and info, driver version, API version of the GPU in use).
+
+\paragraph{Determinism.} No timestamps, no host names: equal input and equal
+zlib give equal bytes. Frame hashes cover the raw pixels, so they do not depend
+on zlib at all. Measured: a part killed with \code{SIGKILL} and resumed is
+byte-identical (\code{cmp}) to an uninterrupted one.
+
+\paragraph{Scene hash.} A scene is C++ code, not a file. The hash is
+SHA-256 of: the tag \code{manito-scene-v1}, the scene name, the SHA-256 of
+all \code{scenes/src/*.cc,*.hh} files (computed by CMake at configure time) and
+the evaluated timeline length in nanosecond ticks. Editing any scene source
+changes every scene's hash (conservative on purpose); resolution, fps and
+quality are separate manifest fields; engine versions are separate fields.
+
+\paragraph{Resume.} Writing is append-only; each record is written with one
+\code{fwrite} and flushed. On reopen the file is validated front to back
+(magic, manifest hash, every frame decompressed and hashed). The valid prefix
+is kept, a torn tail or trailing garbage is truncated, rendering continues at
+the next frame. A file whose manifest differs (other scene, settings, part,
+version or GPU) is never overwritten: the command stops with an error. A file
+with a damaged header only is restarted; a file with a foreign magic is
+refused.
+
+\section{Commands}
+\begin{verbatim}
+manito render --parte K/N [-q l|m|h|p|k] [--res WxH] [--fps N] [--gpu G]
+              [-o base] SceneName
+   -> base.parteK-of-N.manitoparte   (base defaults to the scene name;
+      a trailing .mp4 in -o is dropped; --part is an alias of --parte)
+manito unir PART... [-o out.mp4] [--master] [--encoder auto|nvenc|x265|x264]
+            [--allow-mixed]          (join is an alias of unir)
+\end{verbatim}
+Frames are split evenly: part $k$ of $n$ holds $[\lfloor T(k-1)/n\rfloor,
+\lfloor Tk/n\rfloor)$. \code{--frames N} limits the export to its first $N$
+frames (used by the tests). Every render command prints \code{renderer: ...}
+(the fingerprint).
+
+\code{unir} refuses unless: all parts have the same scene hash, resolution, fps,
+quality, total frame count and part count; parts $1..N$ are present exactly
+once, each is complete, with the range of the even split (no gap, no overlap);
+every frame decompresses and matches its hash; and (without \code{--allow-mixed})
+the fingerprint and the Manito/framework versions are identical. It verifies
+everything first, then encodes once with the existing \code{VideoWriter}
+(default HEVC upload, \code{--master} lossless). \code{--allow-mixed} never
+mixes scenes or settings.
+
+\paragraph{GPU choice.} \code{--gpu intel|nvidia|amd|nouveau|cpu|FILE.json} (or
+the environment variable \code{MANITO\_GPU}) sets \code{VK\_DRIVER\_FILES} and
+\code{VK\_ICD\_FILENAMES} to that one ICD before Vulkan starts. The framework
+picks the first non-CPU device in enumeration order and has no selector, so this
+needs no framework change. \code{MESA\_VK\_DEVICE\_SELECT} reorders devices but
+does not help here: see the next point.
+
+\paragraph{Surface.} The NVIDIA proprietary driver (620.85.02) does not offer
+\code{VK\_EXT\_headless\_surface}, which the framework's offline renderer uses
+(Mesa provides it). With NVIDIA selected, \code{manito\_render} now falls back to
+an unmapped X11 window as swapchain surface (\code{engines/render/src/x11\_surface.cc};
+needs a display such as XWayland; nothing is shown or presented).
+\code{MANITO\_SURFACE=x11} forces it on any GPU. A headless server with only the
+NVIDIA driver cannot render until the driver or the framework changes.
+
+\section{Cross-GPU determinism: result}
+FibonacciSpiral, \code{-q l} (854x480, 15 fps), part 3/5 (70 frames), same
+build, Release, 2026-12-19:
+\begin{itemize}[nosep]
+  \item Intel UHD (TGL GT1, Mesa 26.3.1) twice: 70/70 frame hashes identical,
+        files byte-identical.
+  \item Intel UHD against NVIDIA RTX 3050 Laptop (620.85.02): \textbf{0/70
+        frames identical}. Max absolute difference \textbf{1} per channel in
+        R, G and B (A: 0); \textbf{394\,646 of 28\,694\,400 pixels differ
+        (1.375\,\%)}. Tool: \code{parte\_cmp A B}.
+\end{itemize}
+The difference is one 8-bit step at some edge pixels, invisible but enough to
+change every hash. Likely cause (not proven; the shader was not changed): float
+arithmetic in the compute coverage pass (\code{coverage.slang}: curve
+evaluation, winding and coverage accumulation in \code{float}), where
+different compilers and FMA contraction give slightly different results, and
+the float to 8-bit conversion rounds a coverage near a boundary the other way.
+This is a framework task. Consequence: bytes differ across GPUs, so
+community-rendered parts can only be accepted by comparing identical
+fingerprints, until the coverage path is made bit-exact (fixed point or
+explicit rounding) in the framework.
+
+\section{Tests}
+\code{parte\_format\_test}, \code{parte\_reject\_test} (no GPU), and
+\code{parte\_join\_test}, \code{parte\_resume\_test} (GPU, exit 77 without one)
+cover: 3 parts joined equal a single-shot render frame by frame; a part cut
+mid-manifest, mid-frame or at its last byte resumes to the same bytes and
+hashes; \code{unir} rejects another scene hash, a missing or duplicate part,
+other settings, another GPU (unless \code{--allow-mixed}), an incomplete part and
+a flipped byte.
+
+\section{Future work: community mode}
+Same idea as musicAudioCreator phase C, not implemented yet:
+\begin{itemize}[nosep]
+  \item \textbf{coordinate:} someone publishes an export plan (scene hash,
+        settings, versions, $N$, the list of parts) and hands out parts.
+  \item \textbf{help:} a helper downloads the plan, checks that the local
+        Manito/framework versions and scene hash match, renders part $K$ and
+        sends back the \code{.manitoparte}; resumable by the format itself.
+  \item \textbf{verify:} the coordinator checks structure and every frame hash
+        of each returned part (already what \code{unir} does), then accepts a
+        part only when \emph{two or more independent helpers returned
+        identical copies} (same frame hashes). Different fingerprints give
+        different bytes today (previous section), so copies must come from
+        equal fingerprints, or the framework coverage path must first be made
+        bit-exact. A sample re-render by the coordinator is a cheaper
+        alternative for trusted helpers.
+\end{itemize}
+
+\end{document}

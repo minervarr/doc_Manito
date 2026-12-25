@@ -1,0 +1,1138 @@
+% SPDX-License-Identifier: AGPL-3.0-or-later
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage[hidelinks]{hyperref}
+\usepackage{amssymb}
+
+\newcommand{\todo}{$\square$}
+\newcommand{\done}{$\blacksquare$}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Manito Roadmap\\\large A Manim-like animation tool in C++ and Vulkan}
+\author{Minervarr}
+\date{Created 2026-12-10 \quad Last updated 2026-12-10}
+
+\begin{document}
+\maketitle
+
+\noindent\textbf{How to use this file.} This is the durable memory of the
+project. Read sections~\ref{sec:current} and~\ref{sec:rules} before starting
+any work. Update the checklists and the ``Current position'' block whenever
+work advances. If code and this file disagree, fix one of them in the same
+commit.
+
+\tableofcontents
+
+%--------------------------------------------------------------------
+\section{Goal}
+%--------------------------------------------------------------------
+Render scenes like
+\code{animations/educationEnglish/scenes/fibonacci.py} (Manim Community
+Edition) from C++ and Vulkan to mp4, offline and deterministically.
+\emph{Manim is the reference for what a scene should look like, not a
+specification of its flaws.} Agreement with Manim's render is checked to
+prove the pipeline is correct (layout, timing, colours); where Manim has a
+visible defect Manito does the better thing and the difference is recorded as
+a decision (D16 is the first). The aim is a tool that is better than Manim,
+not a copy of it.
+The reference scene needs:
+\begin{itemize}[nosep]
+  \item a moving 2D camera (pan and zoom) whose stroke width follows the zoom;
+  \item filled and stroked squares, arcs, and a translucent background
+        rectangle drawn over other shapes;
+  \item \code{Text} and \code{MathTex} (\verb|\frac|, \verb|\approx|,
+        \verb|\to|, \verb|\varphi|);
+  \item \code{Create}, \code{Write}, \code{FadeIn(scale)}, \code{FadeOut},
+        \code{.animate}, updaters, \code{next\_to}, \code{move\_to};
+  \item mp4 output at a user-chosen resolution and frame rate, with no
+        hardcoded cap (1080p60, 4K60, 8K120 and beyond are all just
+        parameters; D10). Real limits come from GPU, encoder and disk and are
+        measured, not assumed.
+\end{itemize}
+Not required for v1: VGroup morphs, audio, images, 3D, graphs and axes.
+
+%--------------------------------------------------------------------
+\section{Current position}\label{sec:current}
+%--------------------------------------------------------------------
+\begin{description}[nosep,leftmargin=3.5cm,style=nextline]
+  \item[Phase] 1--5 done for the reference scene: \code{FibonacciSpiral}
+        renders to mp4 and matches Manim's own render of the same scene
+        (milestones M1, M2, M3 reached; evidence in section~\ref{sec:verify}
+        and the phase log). Phase~6 is optional and not started.
+        Work is \emph{not committed} until the per-engine repos exist
+        (decision D11 of the decisions log).
+  \item[Last completed] Whole pipeline: \code{manito\_path},
+        \code{manito\_scene}, \code{manito\_tex}, \code{manito\_video},
+        \code{manito\_render}, \code{manito\_scenes} and the \code{manito} CLI,
+        plus \code{Canvas::fillPolygons} in \code{vk\_canvas} (A2) and the
+        font submodule (A6) and the ordered compute compositing (ADR~0002). 15 CTest tests pass (see the phase log).
+  \item[Next action] The user will try the project first (build, play with
+        the three scenes). After that: the split (decision D19). Nothing is
+        committed or pushed until the user says so (D11, D19). Optional
+        meanwhile: a cheaper winding pass (path text costs 38--192\,ms a frame
+        against about 0 for MSDF) and the Phase~6 list.
+  \item[Morning actions] Create GitHub repos \code{manito-<engine>} and convert
+        \code{engines/<engine>} to submodules (anim, path, scene, tex, video,
+        render, parte).
+  \item[Blocking decisions] None. The split is decided (D19) and waits for the
+        user's own refactor.
+\end{description}
+
+%--------------------------------------------------------------------
+\section{Architecture rules (non-negotiable)}\label{sec:rules}
+%--------------------------------------------------------------------
+These exist so that a simple app never bundles what it does not use, and so
+that the structure survives over time.
+
+\begin{enumerate}
+  \item \textbf{No all-in-one library.} Every subsystem is its own CMake
+        target. An app links only the targets it calls.
+  \item \textbf{One-way dependencies.} Manito depends on the framework; the
+        framework never depends on Manito. Within Manito, lower layers never
+        include higher ones (table~\ref{tab:layers}).
+  \item \textbf{Generic goes down, specific stays up.} A feature useful to any
+        app (public polygon fill) belongs in \code{vk\_canvas}. Things that
+        were not needed by a second app yet (headless frame loop, partial
+        paths) start in Manito and move down only on demand (D13). Anything that only makes sense for animation
+        (timeline, scene tree, TeX) belongs in Manito.
+  \item \textbf{Pay for what you use.} New code must cost nothing when
+        unused: static libraries, one subsystem per translation unit,
+        function and data sections, no global constructors with side effects.
+  \item \textbf{Measure, do not claim.} Each new public API gets a size probe
+        in the style of \code{vk\_canvas/dev/size/}. Record the number in the
+        phase log.
+  \item \textbf{Test first.} Pure logic gets a CPU-only \code{assert()} test.
+        Canvas additions are tested by inspecting emitted floats, as
+        \code{canvas\_records\_test} does. GPU paths get a headless probe that
+        exits 77 when assets are absent.
+  \item \textbf{No forking of framework internals.} Changes to the framework
+        are small, additive, tested, committed inside the submodule with its
+        own \code{git\_wrapper}, then the pointer is bumped in Manito.
+  \item \textbf{Keep the fast path fast.} Primitives (rect, square, line,
+        circle, arc) use the analytic SDF shapes and blend in painter's order.
+        Only arbitrary paths and glyph outlines use the winding-fill pass,
+        because that pass cannot composite overlapping translucent fills.
+  \item \textbf{One canonical place per fact.} Rationale goes to the
+        decisions log below until \code{docs/decisions/} (ADR files) is
+        created, invariants to code comments, status to the phase
+        checklists; the phase log holds only evidence.
+  \item \textbf{Tooling conventions.} Plain \code{git} is fine for
+        read-only commands; every commit and push goes through
+        \code{git\_wrapper}. Documentation is written in \code{.tex}; rendering is not
+        required.
+\end{enumerate}
+
+%--------------------------------------------------------------------
+\section{Target layout}
+%--------------------------------------------------------------------
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Layer & Target & Depends on & Never depends on \\
+\midrule
+0 & \code{vk\_canvas\_*} (framework) & stdlib, Vulkan & Manito \\
+1 & \code{manito\_anim} & stdlib & Vulkan, canvas, scene \\
+2 & \code{manito\_path} & stdlib & Vulkan, anim \\
+3 & \code{manito\_scene} & anim, path, \code{vk\_canvas\_draw} & video, tex \\
+4 & \code{manito\_tex} & path, FreeType, external \code{latex}, \code{dvisvgm} & Vulkan, scene \\
+5 & \code{manito\_video} & stdlib, external \code{ffmpeg} & scene, canvas \\
+5 & \code{manito\_render} & \code{vk\_canvas\_engine} (Vulkan) & scene, anim \\
+6 & \code{manito\_scenes} & scene, tex & video, render \\
+6 & \code{manito} (CLI) & any of the above & --- \\
+\bottomrule
+\end{tabular}
+\caption{Layers and allowed dependencies.}\label{tab:layers}
+\end{table}
+
+\paragraph{Directory sketch.}
+\begin{verbatim}
+Manito/
+  ROADMAP.tex            this file
+  framework/             submodules: vk_canvas, vulkan_font_engine, app_shell, archive_engine
+  engines/anim/          timeline, rate functions, updaters (pure logic)
+  engines/path/          Bezier path type, SVG path parser, flattening
+  engines/scene/         Mobject tree, camera, animations, Canvas renderer
+  engines/tex/           Text (FreeType) and MathTex (latex+dvisvgm), cache
+  engines/video/         quality presets and ffmpeg rawvideo pipe
+  engines/render/        headless Vulkan frame renderer (RGBA readback)
+  engines/parte/         .manitoparte part files, resume, join
+  scenes/                shipped scenes (FibonacciSpiral), Text/MathTex mobjects
+  cli/                   manito -q h scene Name
+  tests/                 integration tests (m3 Fibonacci, determinism, scenes)
+  CMakeLists.txt         top-level build; engine tests live in engines/<name>/tests
+  docs/decisions/        ADRs (0001 blend passes, superseded; 0002 ordered compositing; older decisions D1-D14 stay in this file)
+\end{verbatim}
+
+\paragraph{Engine layout (D19, done).}\label{sec:layout19}
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Directory & Target & Standalone needs \\
+\midrule
+\code{engines/anim} & \code{manito\_anim} & --- \\
+\code{engines/path} & \code{manito\_path} & --- \\
+\code{engines/scene} & \code{manito\_scene} & anim, path, framework \\
+\code{engines/tex} & \code{manito\_tex} & path \\
+\code{engines/video} & \code{manito\_video} & --- \\
+\code{engines/render} & \code{manito\_render} & framework \\
+\code{engines/parte} & \code{manito\_parte} & render, scenes (top-level), framework \\
+\code{scenes/}, \code{cli/}, \code{tests/} & \code{manito\_scenes}, \code{manito} & stay top-level \\
+\bottomrule
+\end{tabular}
+\caption{Engines after the move. Variables: \code{MANITO\_ENGINES\_DIR}, \code{MANITO\_FRAMEWORK\_DIR}, \code{MANITO\_SCENES\_DIR}.}
+\end{table}
+
+\paragraph{Where a new feature goes (decision rule).}
+\begin{enumerate}[nosep]
+  \item Does any app other than Manito plausibly want it? $\Rightarrow$
+        \code{vk\_canvas} (and add a records test).
+  \item Is it pure logic with no GPU? $\Rightarrow$ \code{anim} or \code{path}.
+  \item Does it need the canvas? $\Rightarrow$ \code{scene}.
+  \item Does it shell out to an external tool? $\Rightarrow$ \code{tex} or
+        \code{video}.
+  \item Does it need a new target? Write an ADR first.
+\end{enumerate}
+
+%--------------------------------------------------------------------
+\section{Inventory of what already exists}\label{sec:inventory}
+%--------------------------------------------------------------------
+Reuse before writing. Claims below were verified in code on 2026-12-10, before the pipeline was built; the known gaps that follow carry the current status.
+
+\begin{longtable}{@{}p{4.2cm}p{10.3cm}@{}}
+\toprule
+Where & What \\
+\midrule\endhead
+\code{vk\_canvas core/draw/canvas.hh} &
+  Pixel-space \code{Canvas}: SDF rect, rounded rect, outline, triangle,
+  capsule segment, polyline; clip; rotation; \code{Color\{r,g,b,a\}}. \\
+\code{vk\_canvas} winding-fill records &
+  Compute-rasterised curve records: type~4 cubic, 5 quadratic, 6 line.
+  Written by private functions, and since A2 by the public
+  \code{Canvas::fillPolygons} (line records only); used by glyphs and
+  \code{triangle()}. \\
+\code{vk\_canvas core/gpu, core/capture} &
+  Headless render (\code{VK\_EXT\_headless\_surface}),
+  \code{readbackLastFrame()} (RGBA8), supersampling 1--8, PNG capture, HDR and
+  fp16 output. \\
+\code{vk\_canvas core/base} &
+  \code{AnimatedFloat}, layout helpers, \code{FrameInput}. \\
+branch \code{origin/wip/interactivemap-2026-12-02} &
+  \code{Canvas::polygon()} (concave and holes, no triangulator),
+  \code{useFrontShapes()} (SDF layer above fills), winding cap 256$\to$1024,
+  colour-rule fix (decision D11 in \code{interactiveMap/PLAN.md}). Targets the
+  old \code{core/canvas.cc} layout; needs porting to
+  \code{core/draw/canvas.cc}. \\
+font engine (\code{first\_party/vulkan\_font\_engine}) &
+  Initialised in Manito (A6) from the full copy at
+  \code{pureFrameworkLibs/Vk\_Canvas\_Lb\_LAW/first\_party/vulkan\_font\_engine}
+  (same pin \code{a792af8}). \code{Font::emitGlyph()} emits type-4 cubic
+  records from FreeType outlines. \code{MsdfFont} carries OpenType MATH data
+  (42 constants, variants, assemblies); \code{Canvas::mathGlyph()} draws one
+  math glyph. \\
+\code{Teleprompter\_Vk/core/src/recorder.cc} &
+  fork/pipe/exec of \code{ffmpeg} with libx264, timeouts, stderr capture. Pattern
+  for \code{manito\_video}. \\
+\code{interactiveMap/src/app.cc} &
+  World-to-screen camera: fit, zoom about a point, pan. Pattern for the Manito
+  camera. \\
+installed tools &
+  \code{ffmpeg} with libavcodec and libavformat dev libraries, \code{latex},
+  \code{dvisvgm}, \code{slangc}, \code{glslc}, FreeType, Cairo. \\
+\code{app\_shell} &
+  Window and input hosts. Not needed offline; optional live preview. \\
+\code{archive\_engine} &
+  Zip/tar, paths, HTTP, tags. Not needed for rendering. \\
+\bottomrule
+\end{longtable}
+
+\subsection{Known gaps}
+Status after the first full pipeline.
+\begin{enumerate}[nosep]
+  \item \emph{Resolved for the reference scene:} public path fill is now
+        \code{Canvas::fillPolygons} (item A2). There is still no public
+        B\'ezier \emph{stroke}: strokes are flattened to capsules through
+        \code{polyline()}, and arcs use that too (no SDF arc shape, A3 not
+        needed).
+  \item \emph{Resolved (ADR 0002):} translucent shapes now composite in
+        draw order (fills stack, a rect after a fill lands on top, a stroke
+        does not double-blend at joints) and winding fills are antialiased.
+        Winding groups per pixel are unlimited in practice (slots are released as groups close; deep nesting is shaded in rounds, ADR~0002).
+  \item \textbf{Open:} no native math layout; \code{MathTex} needs external
+        \code{latex} and \code{dvisvgm} (D5, D8).
+  \item \emph{Resolved:} SVG path parser, timeline, scene graph and 2D camera
+        now exist in Manito.
+  \item \emph{Resolved:} headless capture without Wayland
+        (\code{manito\_render}); readback measured at 1080p, 4K and 8K. The
+        framework's own \code{capture} tool is unchanged and still queries a
+        Wayland display.
+  \item \emph{Resolved:} the font submodule is initialised (A6), though the
+        pipeline uses FreeType directly for \code{Text}, not the font engine.
+  \item \textbf{Open:} \code{Text} uses horizontal advances plus kerning only
+        (no complex shaping, no bidi). \code{FadeIn(scale=)} on a group scales each
+        child about its own centre, not the group, so it is meant for single
+        paths.
+  \item \textbf{Partly open:} determinism is now tested on one machine
+        (same frames and clip twice are byte-identical, cold and warm LaTeX
+        cache; the cache location is \code{\$MANITO\_CACHE} or
+        \code{\$HOME/.cache/manito}). \textbf{Blocker for community mode
+        (D21):} the same part rendered on Intel UHD (Mesa) and NVIDIA RTX 3050
+        differs in all 70 of 70 frames: max abs diff 1 per channel,
+        394\,646 of 28\,694\,400 pixels (1.375\,\%). Likely cause: float
+        coverage in \code{coverage.slang} (not proven). Fix belongs to the
+        framework (bit-exact coverage); until then parts are only accepted
+        between equal GPU fingerprints. Details: \code{docs/parte.tex}.
+  \item \textbf{Open:} Linux only (\code{fork}, \code{popen}, system font
+        paths, \code{fc-match}), while the framework also targets Windows and
+        Android.
+  \item \textbf{Open:} strokes are round-capped capsules, so translucent
+        strokes (for example \code{Write}'s fading outline) double-blend at
+        joints.
+  \item \textbf{Open:} the 4K60 bottleneck (readback, pipe or encoder) was not
+        profiled, and 8K120 video was never encoded.
+  \item \textbf{Open:} licences of FreeType, ffmpeg, LaTeX and the default
+        serif font are not recorded.
+  \item \textbf{Risk:} all work is uncommitted (D11), including
+        \code{Canvas::fillPolygons} inside the \code{vk\_canvas} submodule.
+        A backup exists (phase log); keep it current until the repositories
+        exist. The font engine URL redirect to a local path is only in this
+        clone's \code{.git/config}: \code{.gitmodules} points to GitHub and
+        the remote \code{main} is the pinned commit \code{a792af8}, so a fresh
+        clone can fetch it (checked read-only with \code{git ls-remote}; the
+        nested FreeType and msdfgen pins were not re-checked).
+\end{enumerate}
+
+%--------------------------------------------------------------------
+\section{Phases}
+%--------------------------------------------------------------------
+Mark items \done\ only with evidence (test name or probe output) in the phase
+log (section~\ref{sec:log}). ``Functional'' means the code works and has tests
+but the definition of done is not yet met (size probe missing); those items
+are marked \done\ for function and listed under Next action for the rest.
+
+\subsection*{Phase 0 --- Planning \quad (done)}
+\begin{itemize}[nosep,label=\done]
+  \item Review frameworks and sibling repos.
+  \item Decide the structure (section~\ref{sec:rules}).
+  \item Write this roadmap.
+\end{itemize}
+
+\subsection*{Phase 1 --- Feed the framework \quad (done for the target scene)}
+Small additive changes inside \code{vk\_canvas}. Each ships with a test and a
+size probe. Items A1, A3 and A7 were not needed to reach M3 and stay open.
+\begin{itemize}[nosep]
+  \item[\done] \textbf{A1} \emph{Not needed (ADR~0002): ordered compositing
+        removed the reason for a front shape layer.} Was: port \code{polygon()}, \code{useFrontShapes()},
+        winding cap 1024, and the D11 colour fix from the WIP branch onto
+        \code{core/draw/canvas.cc}. Optional: \code{fillPolygons} covers the
+        need so far.
+  \item[\done] \textbf{A2} Public polygon fill: \code{Canvas::fillPolygons}
+        (concave shapes, holes, non-zero winding) emitting line records.
+        Test: \code{canvas\_records\_test}. Strokes reuse \code{polyline()}.
+        Not done: cubic and quadratic record emission (curves are flattened
+        by \code{manito\_path} instead).
+  \item[\done] \textbf{A3} \emph{Not needed:} circles and arcs flatten to
+        polygons and polylines, which are antialiased and ordered (ADR~0002).
+  \item[\done] \textbf{A4} Partial paths for \code{Create} and \code{Write}:
+        implemented as \code{path::partial} in Manito, not in the framework
+        (D13). Tests: \code{path\_path\_test}.
+  \item[\done] \textbf{A5} Headless frame loop without Wayland:
+        \code{manito\_render} (\code{FrameRenderer}), in Manito and not in
+        the framework (D13). No size cap; measured 1080p, 4K and 8K
+        (section~\ref{sec:verify}). Probe: \code{render\_probe}.
+  \item[\done] \textbf{A6} Font submodule initialised from the local copy
+        (pin \code{a792af8}), including its FreeType and msdfgen submodules.
+  \item[\done] \textbf{A7} Probe: translucent SDF rect over a winding fill and
+        over another SDF rect; behaviour recorded in
+        \code{docs/decisions/0001-blend-passes.tex}. Test:
+        \code{render\_blend\_probe} (skips with 77 without a GPU).
+\end{itemize}
+
+\subsection*{Phase 2 --- Pure logic (no GPU) \quad (done)}
+\begin{itemize}[nosep]
+  \item[\done] \code{manito\_anim}: integer-tick timeline, \code{play} and
+        \code{wait}, rate functions, \code{tween} (\code{.animate}), updaters,
+        \code{group}, \code{lagged\_start}. Tests: \code{anim\_rate\_test},
+        \code{anim\_timeline\_test}, \code{anim\_tween\_test}.
+  \item[\done] \code{manito\_path}: cubic path type, arc and rectangle
+        builders, interpolation, partial path, flattening, SVG path parser.
+        Tests: \code{path\_path\_test}, \code{path\_svg\_path\_test}.
+\end{itemize}
+
+\subsection*{Phase 3 --- Scene and camera \quad (done)}
+\begin{itemize}[nosep]
+  \item[\done] \code{manito\_scene}: \code{Mobject} tree, \code{next\_to},
+        \code{move\_to}, \code{set\_height}, bounding boxes, palette, scene
+        class with \code{construct()}, Manim-style \code{FadeIn},
+        \code{FadeOut}, \code{Create}, \code{Write}, camera animation.
+        Test: \code{scene\_scene\_test}.
+  \item[\done] Moving camera: frame width and centre, world-to-pixel
+        transform, stroke width updater (never suspended, D16: constant
+        line width on screen, unlike Manim).
+  \item[\done] \textbf{Milestone M1:} Fibonacci squares and arcs as PNG frames
+        (\code{manito --png-dir}, \code{--png --at}).
+\end{itemize}
+
+\subsection*{Phase 4 --- Video \quad (done)}
+\begin{itemize}[nosep]
+  \item[\done] \code{manito\_video}: fixed-timestep loop, rawvideo RGBA to
+        ffmpeg (libx264), quality presets \code{l/m/h/p/k}; resolution and
+        fps are free parameters. Test: \code{video\_video\_test}.
+  \item[\done] CLI: \code{manito -q h scene Name}, \code{--res}, \code{--fps}.
+        Not done: rendering several scenes in parallel.
+  \item[\done] \textbf{Milestone M2:} Fibonacci as mp4 (1080p60, 4K60,
+        720p30).
+\end{itemize}
+
+\subsection*{Phase 5 --- Text and math \quad (done)}
+\begin{itemize}[nosep]
+  \item[\done] \code{Text} through FreeType glyph outlines (so \code{Write}
+        can trace them). Test: \code{tex\_text\_test}.
+  \item[\done] \code{manito\_tex} v1: \code{latex} then \code{dvisvgm} then the
+        SVG path parser, with an on-disk cache. Tests:
+        \code{tex\_svg\_doc\_test}, \code{tex\_mathtex\_test}.
+  \item[\done] \textbf{Milestone M3:} full \code{FibonacciSpiral} compared with
+        Manim's render of the same scene: same frame count and duration,
+        same layout, palette and timing; remaining differences are edge
+        antialiasing (section~\ref{sec:verify}).
+\end{itemize}
+
+\subsection*{Phase 6 --- Optional}
+\begin{itemize}[nosep,label=\todo]
+  \item Native math layout over the existing OpenType MATH data (replaces
+        external LaTeX).
+  \item Live preview through \code{app\_shell}.
+  \item Audio, voiceover, subtitles. 3D.
+  \item[\done] Graphs and axes (P5.4): \code{Axes} (ranges, ticks, tick labels
+        through the font text path, arrow tips, \code{c2p}/\code{p2c}),
+        \code{FunctionGraph} via \code{Axes::plot} (adaptive sampling,
+        \code{path::sample\_adaptive}), \code{Axes::get\_graph\_label}
+        (MathTex); demo scene \code{GraphDemo}. Tests \code{path\_sample\_test}
+        (max error under the tolerance for 1e-2, 1e-3, 1e-4 on five functions,
+        monotone $x$, poles and domain holes) and \code{scene\_graph}.
+  \item[\done] Parallel rendering of frames (P5.4): \code{manito -j N}
+        spawns N worker processes (\code{--stripe K/N}, internal) that render
+        interleaved frames and stream raw RGBA over pipes to one encoder;
+        output equals \code{-j 1} (CTest \code{parallel\_render}, \code{-j3}
+        against \code{-j1}, per-frame MD5 of a lossless clip; also checked
+        with x264, \code{-j1} against \code{-j4}, all 1382 frames of the
+        Fibonacci scene). \textbf{Measured: no speedup on this machine} (Fibonacci 1080p60,
+        1382 frames, NVENC): \code{-j1} 65.6\,s, \code{-j2} 64.3\,s,
+        \code{-j3} 65.4\,s, \code{-j4} 64.9\,s; x264 \code{-j1} 67.0\,s,
+        \code{-j4} 68.2\,s. The encoder is not the limit (the same ffmpeg
+        chain encodes 600 frames in 5.2\,s) and the CPU is idle (25\,s user
+        in 65\,s): the Intel UHD GPU is saturated, so more processes only
+        queue on it. \emph{Default stays \code{-j 1}.} Only the first 300
+        frames (light) scaled, 21.3\,s serial against 13.4\,s with 4 parts.
+        Memory: system RAM used rose from 8.3\,GB (-j1) to 10.0\,GB (-j4),
+        NVIDIA memory 559\,MiB at every $N$ (only the encoder uses it; the
+        iGPU has no dedicated memory). A real gain needs a second GPU
+        rendering (not bit-identical to the first, D21) or a faster renderer.
+        The \code{.manitoparte} route was tried first and dropped: N workers
+        plus an in-process join took 195\,s (-j2) and 183\,s (-j4), because
+        zlib and SHA-256 on both sides and three verification passes cost
+        more than the rendering. Parallel rendering of \emph{several scenes}
+        is not done.
+  \item[\done] Export speed (P5.3): \code{MANITO\_PROFILE=1} prints per-stage
+        times (\code{engines/anim/include/manito/anim/profile.hh}; stages are
+        timed in \code{scene}, \code{render} and \code{cli}). Fibonacci
+        1080p60 (\code{-q h}, Intel UHD, 1382 frames, NVENC), before any
+        change:
+        \begin{center}\small\begin{tabular}{@{}lrr@{}}
+        \toprule Stage & s total & ms/frame \\ \midrule
+        scene evaluation (timeline, updaters) & 0.03 & 0.02 \\
+        path transform / partial / bounds & 0.02 & 0.02 \\
+        path flatten & 0.03 & 0.02 \\
+        canvas record emission & 0.05 & 0.04 \\
+        GPU record + submit (\code{Renderer::draw}) & 0.36 & 0.26 \\
+        GPU wait + readback (\code{readbackLastFrame}) & 65.1 & 47.1 \\
+        ffmpeg pipe write & 5.4 & 3.9 \\ \bottomrule
+        \end{tabular}\end{center}
+        So 92\,\% of the wall time is the GPU wait. The earlier ``GPU frame
+        $\le 2$\,ms'' is the \emph{CPU} cost of recording and submitting
+        (\code{vkDeviceWaitIdle} sits in the readback). All CPU work (scene,
+        flatten, tessellation, text: glyph paths are built once in
+        \code{construct}) is 0.1\,ms/frame, so caching geometry or moving it to
+        \code{vk\_compute} would gain nothing and was not done. Per-pass GPU
+        timestamps (an \code{LD\_PRELOAD} probe, not in the repo) give, per
+        frame: Intel coverage dispatch 38.9\,ms (80\,\%), tiling 2.6\,ms, copy
+        1.8\,ms, fill 0.8\,ms; NVIDIA coverage 14.9\,ms, tiling 3.7\,ms. The
+        coverage pass costs the same on an \emph{empty} frame (30\,ms on Intel
+        with the background rect removed, 60 frames) and its time scales with
+        the pixel count (854x480 9.6\,ms, 1280x720 20.9\,ms, 1920x1080
+        41\,ms per frame, whole readback). It is a fixed per-pixel cost of
+        \code{coverage.slang} (local arrays and per-pixel loops), independent
+        of the content and of \code{setFillGrid}, so \code{-j} cannot help.
+        \textbf{The real fix is in the framework} (not touched: it is being
+        refactored): (a) in \code{coverage.slang} skip tiles with no curves and
+        no winding cells (early out before the per-pixel setup) and shrink the
+        per-pixel local arrays; (b) in \code{readbackLastFrame} stop calling
+        \code{vkDeviceWaitIdle}, allocating a staging buffer per frame and
+        reading from non-cached memory (NVIDIA shows about 30\,ms per frame
+        outside the GPU wait), keep a persistent cached staging buffer with a
+        fence, and allow readback of frame N while N+1 is recorded.
+        \emph{Changed in Manito:} (1) \code{FrameRenderer::render} reuses the
+        previous pixels when the three draw lists equal the last frame's
+        (119 of 1382 frames in this scene; \code{MANITO\_NO\_REUSE=1}
+        disables); (2) the serial export writes to ffmpeg from a thread
+        (2 buffers), so the pipe write overlaps the next frame. Intel
+        wall time, same binary host, back to back: before 65.6\,s and 73.7\,s,
+        after 62.2\,s and 62.8\,s (the machine is shared, so runs vary by
+        $\pm 5$\,s). NVIDIA, one run each: before 65.7\,s, after 68.5\,s, i.e. no measurable gain there (within the noise). ffmpeg write on the main thread fell from 3.9 to
+        0.8\,ms/frame. Frames identical: the 8 parts of a \code{--parte k/8}
+        render (1382 frames), before against after, \code{parte\_cmp}
+        IDENTICAL in 8 of 8. valgrind is not installed and perf is not
+        installed.
+  \item Hardware encoding is done through ffmpeg (D20); libav encoding only if
+        the pipe becomes the bottleneck. Release version: runtime detection of
+        AV1 on newer NVIDIA or Intel GPUs, HEVC otherwise, libx265 fallback;
+        16-bit renderer readback (\code{rgba64le}) for a deeper master.
+\end{itemize}
+
+\subsection*{Phase 7 --- Adopt the refactored framework (P5.1, 2026-12-19)}
+\begin{itemize}[nosep]
+  \item[\done] \textbf{Pins.} \code{framework/vk_canvas} \code{72c82fb} (with
+        uncommitted work) $\to$ \code{e7bb0a0}; new submodule
+        \code{framework/vulkan_font_engine} at \code{c7e514a} (with its
+        \code{freetype} and \code{msdfgen} submodules). The old nested copy
+        \code{vk\_canvas/first\_party/vulkan\_font\_engine} is gone. The
+        uncommitted edits of the old checkout (\code{fillPolygons} groups,
+        \code{setFillGrid}, ordered coverage, capsule groups, the dirty
+        \code{coverage.slang} of the nested font engine) were checked against
+        the target: every feature exists there (re-implemented in the refactor;
+        the old diff no longer applies textually), so they were dropped. A
+        backup of the old diff is \code{/tmp/minervarr-upgrade/p51\_old\_fw.diff}.
+  \item[\done] \textbf{Link set.} \code{vk\_canvas} is configured with
+        \code{VCE\_WITH\_TEXT=OFF} and \code{VCE\_BUILD\_UI=OFF}: Manito links
+        \code{vk\_canvas\_engine} (base + draw + gpu) and, only in
+        \code{manito\_tex}, \code{font\_core} (CPU; added with
+        \code{add\_subdirectory(\$\{FONT\_ENGINE\_DIR\}/core ... EXCLUDE\_FROM\_ALL)},
+        so \code{font\_gpu} and the msdf shaders are never built).
+        \code{vk\_canvas\_text}, \code{vk\_canvas\_ui}, \code{vk\_canvas\_core}
+        and the system FreeType are not linked. \code{img\_decode\_kit} stays:
+        \code{vk\_canvas\_gpu} links it (\code{art\_texture.cc}), so it cannot be
+        dropped from here. \code{MANITO\_FRAMEWORK\_DIR} and
+        \code{FONT\_ENGINE\_DIR} are set in the top level and in the \code{scene},
+        \code{render}, \code{parte} and \code{tex} engines, so each still builds
+        alone (verified, see below). The shader lists now come only from
+        \code{vk\_canvas/shaders\_src} (composite, overlay, image, shape, tiling,
+        coverage); the \code{msdf\_*} shaders are no longer compiled.
+  \item[\done] \textbf{API migration.} \code{asset\_reader.hh} $\to$
+        \code{asset\_io.hh}; \code{SurfaceProvider} now takes and returns opaque
+        handles (\code{VceInstance}, \code{VceSurface}, \code{SurfaceExtent}) in
+        \code{X11Surface}; the deprecated \code{Canvas(..., Font*, ...)} constructor
+        is gone from every call; the framework's global \code{palette} and
+        \code{Vec2} clash with \code{using namespace manito::scene} in
+        \code{scene\_scene\_test}, which now qualifies them.
+  \item[\done] \textbf{Text adapter} (\code{engines/tex/src/text.cc}). One
+        process-wide \code{vfe::OutlineCache} holds a face per font file (bytes
+        read once, \code{addFace} once, the HarfBuzz font kept beside it), so
+        \code{Text()} no longer opens the face or decomposes a glyph twice.
+        HarfBuzz still shapes (GPOS, ligatures, RTL); outlines, advances and, when
+        HarfBuzz is missing, GPOS kerning (\code{kernEm}) come from
+        \code{font\_core}. The output is the same list of \code{path::Path}
+        pieces the renderer filled before: the frame at $t=18$\,s rendered with the
+        old binary and with the new one (same font) is identical to the bit
+        (0 differing pixels); decoded Fibonacci videos, before against after, are
+        identical on Intel and on NVIDIA (\code{ffmpeg -f framemd5}).
+  \item[\done] \textbf{Default font} (\code{default\_font\_path}, D22). The old
+        \code{fc-match serif} answer was IPAMincho (fontconfig \code{spacing=90},
+        dual width, a CJK face that also lists \code{en}), the reason the title
+        looked monospaced. Now \code{select\_font()} takes the fontconfig
+        candidates in preference order (\code{fc-match -s serif}) and skips every
+        face with spacing $\ge 90$ (dual, mono, charcell), every face that lists
+        \code{ja}, \code{ko} or \code{zh*}, and faces without \code{en}; then the
+        Latin Modern Roman that ships inside the font-engine submodule
+        (\code{tools/atlas\_gen/fonts/lmroman10-regular.otf}; New Computer Modern
+        is in other repositories but not in Manito or the font engine), then
+        fc-match by name (Latin Modern Roman, DejaVu Serif, Liberation Serif; the
+        family must match, because fc-match answers anything), then a fixed list of
+        files. \code{\$MANITO\_FONT} is still used as given, first of all. On this
+        machine the result is FreeSerif. The selection is pure (candidates
+        injected): CTest \code{tex\_font\_select\_test}. Documented in
+        \code{docs/fonts.tex}.
+  \item[\done] \textbf{Fibonacci reference.} The frames in \code{tests/reference/}
+        are \emph{Manim's} render, and Manim's Text on this machine also used
+        IPAMincho (same fontconfig answer), so they contain IPAMincho digits.
+        With the new default (FreeSerif) \code{m3\_fibonacci} fails on 6 of 16
+        frames (mean 7.05--10.95, share 0.93--1.99\,\%; limits 5.0 and 1.0\,\%).
+        The difference is not confined to the title: every \code{Text()} label
+        changes (bounding box of the changed pixels at $t=18$\,s: $x$ 434--1342,
+        $y$ 222--755; 26\,940 pixels differ, mean 6.5 of 765). The references are
+        not Manito's output, so they are \emph{not} regenerated. Instead
+        \code{tests/m3/compare\_fibonacci.py} pins the reference face through
+        \code{MANITO\_FONT} (IPAMincho found with \code{fc-match}; the check skips,
+        exit 77, when it is not installed). With that pin all 16 frames pass
+        again (mean 2.3--4.6, share $\le 0.61$\,\%), the same level as before.
+  \item[\done] \textbf{Export speed} (P5.3 follow-up). Fibonacci \code{-q h}
+        1080p60, 1382 frames, NVENC, same machine, one run each, wall time:
+        \begin{center}\small\begin{tabular}{@{}lrr@{}}
+        \toprule GPU & before (\code{72c82fb}+local) & after (\code{e7bb0a0}) \\ \midrule
+        Intel UHD (\code{--gpu intel}) & 66.3\,s & 46.1\,s \\
+        NVIDIA RTX 3050 (\code{--gpu nvidia}) & 94.3\,s & 19.9\,s \\
+        \bottomrule\end{tabular}\end{center}
+        The gain is the framework's: coverage and tiling speed-ups and the
+        persistent host-cached readback without \code{vkDeviceWaitIdle}.
+        Per frame, 1080p, the Renderer alone (median of 7, \code{MANITO\_NO\_REUSE}):
+        3.3\,ms on Intel and 1.9\,ms on NVIDIA (the rest of the export is scene
+        evaluation, the ffmpeg pipe and NVENC). Output unchanged: the decoded
+        before and after videos match frame for frame on both GPUs.
+  \item[\done] \textbf{Analytic glyph fill} (evaluated, \emph{not adopted}).
+        Reference: the same frame rendered at $7680\times4320$ with grid 4 and
+        box-filtered to 1080p (256 samples per pixel). Frame $t=1.2$\,s (title
+        only), mean and maximum error per channel in 1/255 of the 1080p frame:
+        \begin{center}\small\begin{tabular}{@{}lrrrr@{}}
+        \toprule fill grid & mean error & max error & Intel ms & NVIDIA ms \\ \midrule
+        1 & 0.0793 & 199 & 3.39 & 1.89 \\
+        2 & 0.0354 & 87 & 3.37 & 1.85 \\
+        4 (default) & 0.0212 & 57 & 3.35 & 1.94 \\
+        8 & 0.0145 & 45 & 3.32 & 1.92 \\
+        \bottomrule\end{tabular}\end{center}
+        The grid costs no measurable time (3.3--3.4\,ms for 1 to 8). The text-heavy
+        frame $t=18$\,s (labels and spiral) gives mean 0.2698 and max 74 at grid 4
+        (error dominated by the spiral stroke edges, not by glyphs). Analytic
+        coverage (\code{area\_raster.hh}, the font engine's \code{area\_raster\_test}
+        bounds it to $\pm 2/255$ of FreeType) would cut the worst glyph-edge error
+        from 57 to about 2, but the mean error of the title frame is already
+        0.02/255, invisible, and there is no GPU analytic path in the
+        \code{Renderer}: the CPU version costs 4.7\,\textmu{}s per glyph
+        (0.118\,ms for the 25 glyphs of the title and labels, single thread) plus
+        compositing into a frame that is rasterized and read back on the GPU. No
+        quality gain that matters without a time or complexity cost, so grid 4
+        stays. Revisit if the framework gets a GPU analytic glyph pass.
+  \item[\done] \textbf{Pointer.} \code{REFACTOR\_ROADMAP.tex} moved into the
+        framework (\code{framework/vk\_canvas/docs/REFACTOR\_ROADMAP.tex}); the
+        copy here is a 5-line pointer.
+\end{itemize}
+
+%--------------------------------------------------------------------
+\section{Closure checklist}\label{sec:closure}
+%--------------------------------------------------------------------
+The target (a Fibonacci spiral animation) is reached. The roadmap itself
+closes when every box below is checked.
+\begin{itemize}[nosep,label=\todo]
+  \item[\done] Size probes for \code{path}, \code{tex}, \code{scene},
+        \code{video}, \code{render} (phase log, 2026-12-10); Phases 2--5 are done.
+  \item[\done] A7: blend probe and ADR (\code{docs/decisions/0001-blend-passes.tex}).
+  \item[\done] M3 as a script with explicit thresholds
+        (\code{tests/m3/compare\_fibonacci.py}, CTest \code{m3\_fibonacci},
+        label \code{slow}); 16 reference frames kept under
+        \code{tests/reference/}.
+  \item[\done] Determinism test (\code{tests/determinism/determinism.py}, CTest
+        \code{determinism}): same frames and same short clip twice, cold then
+        warm LaTeX cache.
+  \item[\done] A second scene rendered end to end: \code{QuadraticFormula}
+        (\code{scenes/src/quadratic.cc}, CTest \code{scene\_quadratic}).
+  \item[\done] Standalone \code{CMakeLists.txt} for \code{tex}, \code{video},
+        \code{render}, \code{scene}, \code{scenes} (each builds and passes its
+        tests alone in a clean build directory; dependencies are found as
+        sibling directories and overridden with \code{MANITO\_*\_DIR} and
+        \code{VK\_CANVAS\_DIR}). Font submodule: nothing to fix, see the
+        \textbf{Risk} item in section~\ref{sec:inventory}.
+  \item Create the per-engine repositories, then commit and push with
+        \code{git\_wrapper}.
+\end{itemize}
+
+%--------------------------------------------------------------------
+\section{Where things are}
+%--------------------------------------------------------------------
+\begin{itemize}[nosep]
+  \item This file: \code{Manito/ROADMAP.tex}. Sources: the engine directories
+        listed in the directory sketch. All untracked (D11).
+  \item Build and run: see the resume block at the end of this file.
+  \item Reference Manim render:
+        \code{animations/educationEnglish/media/videos/fibonacci/1080p60/FibonacciSpiral.mp4}.
+  \item Renders and comparison images from 2026-12-10 were written to the
+        session scratchpad under \code{/tmp} and may be gone; regenerate them
+        with the CLI rather than relying on them.
+\end{itemize}
+
+%--------------------------------------------------------------------
+\section{Definition of done for any item}
+%--------------------------------------------------------------------
+\begin{enumerate}[nosep]
+  \item Builds with the narrowest set of targets; no new dependency edge
+        outside table~\ref{tab:layers}.
+  \item Has a test (CPU \code{assert()} or headless probe). Ideally it failed
+        before the change; for the first pipeline (Phases 2--5) tests were
+        written alongside the code and this was not checked.
+  \item A size probe shows an app that does not call it is unaffected.
+  \item Roadmap checklist and phase log updated in the same commit.
+  \item Committed with \code{git\_wrapper}; if a submodule changed, commit
+        inside it first, then bump the pointer.
+\end{enumerate}
+
+%--------------------------------------------------------------------
+\section{Verification of the end goal}\label{sec:verify}
+%--------------------------------------------------------------------
+Method: render \code{FibonacciSpiral} with Manito and compare it with the
+existing Manim render
+(\code{animations/educationEnglish/media/videos/fibonacci/1080p60/FibonacciSpiral.mp4})
+at identical timestamps, decoding frames from both mp4 files so that the H.264
+colour conversion is the same on both sides. Results on 2026-12-10:
+
+\begin{longtable}{@{}p{4.4cm}p{10.1cm}@{}}
+\toprule
+Check & Result \\
+\midrule\endhead
+Duration and frames & Manito 1382 frames, 23.0333\,s, 60\,fps; Manim 1382
+  frames, 23.0333\,s, 60\,fps. Equal only after adopting Manim's rule that
+  every \code{play} and \code{wait} is rounded up to whole frames (D14). \\
+Camera path, stroke width under zoom & Same framing at all sampled times;
+  stroke widths agree, including Manim's quirk that an arc keeps its default
+  width while it is being drawn (updater suspension, D14). \\
+Timing & \code{Create} uses the \code{smooth} rate (arc progress matched at
+  17.5\,s once fixed); \code{Write} timing matched at 0.8\,s. \\
+Colours & Fills equal the exact sRGB blend of the palette colour at 0.35
+  opacity. \code{GREEN\_D} and \code{PURPLE\_D} were corrected to the Manim
+  CE $\ge$0.18 values after measuring the reference. \\
+Text and MathTex & Same font (fontconfig serif), same layout; the
+  \code{\textbackslash frac}, \code{\textbackslash approx}, \code{\textbackslash to},
+  \code{\textbackslash varphi} readout matches. \\
+Pixel difference & Every 12th frame (116 frames, half resolution, 0--765 scale):
+  mean absolute difference 1.54 on average, worst 3.66; 0.15\,\% of pixels differ
+  by more than 60 on average. The remainder is edge sampling (see
+  \emph{Antialiasing} below), not a bias. \\
+Antialiasing (checked 2026-12-10) & No systematic error. Total brightness
+  matches Manim to 0.09\,\% in the text band and 1\,\% in the spiral region; the
+  best sub-pixel offset between the two renders is $(0,0)$ in the spiral region
+  and within 0.25\,px (a 3\,\% change) in the text band, so there is no
+  pixel-centre error. Settled border width equals Manim's (3.6\,px vs
+  3.6\,px). Residual differences are single edge pixels, where Manim's cairo
+  coverage and the analytic coverage of \code{vk\_canvas} differ. This check
+  missed one defect that a pixel crop showed: winding fills (dots, polygons,
+  glyphs) were sampled once per pixel and had hard stair-stepped edges. Fixed in
+  ADR~0002 (edge pixels use a $4\times4$ grid). \\
+Stroke width during animation & \emph{Manim defect, not copied (D16).} Manim
+  swaps a mobject's stroke width for its default while it is animated (a
+  1.8\,px border against 3.8\,px during a square's FadeIn, an arc thin while it
+  is drawn). Manito keeps the width constant on screen. Matching it for one
+  commit (D15) improved the pixel score (average 2.03 to 1.54, worst 7.26 to
+  3.66) but only by copying the flaw; the final state scores 1.65 average,
+  worst 4.10. \\
+Translucent backing rectangle & Composites in draw order since ADR~0002
+  (ADR~0001 recorded the old limitation, now removed). \\
+\bottomrule
+\end{longtable}
+
+Render speed on the development machine (Intel UHD Graphics, TGL GT1),
+whole scene: 1080p60 at 61\,frames/s (22.5\,s for a 22.9\,s clip, i.e. real
+time); 4K60 at 14.7\,frames/s (94\,s). A single 8K (7680$\times$4320) frame
+renders in 2.8\,s including start-up. 8K120 \emph{video} was not encoded, so
+its throughput is still unmeasured.
+
+Size evidence: an app that links \code{manito\_anim} without calling it stays
+at 14272\,B; \code{Canvas::fillPolygons} is present in the \code{manito}
+binary and absent from \code{render\_probe}. Probes for \code{path},
+\code{tex}, \code{scene}, \code{video} and \code{render} now exist (build with
+\code{-DMANITO\_SIZE\_PROBES=ON}, run \code{dev/size/size.sh <build-dir>} inside
+each engine). In every engine the app that links the library without calling
+it stays at 14272\,B (Release build, probe at \code{-Os}); numbers are in the
+phase log.
+
+Kept as a test since the hardening work: \code{tests/reference/} holds 16
+frames decoded from Manim's mp4 (\code{tests/m3/extract\_reference.py}
+regenerates them), and \code{tests/m3/compare\_fibonacci.py} renders the scene,
+decodes the same frame indices from the Manito mp4 and fails when frame count
+differs from 1382, the mean difference exceeds 5.0 (0--765 scale, half
+resolution) or more than 1.0\,\% of pixels differ by more than 60. Measured
+today: mean 0.35 to 2.67, 0.03\,\% to 0.60\,\% of pixels. Two of the 16 samples
+(2.4\,s and 13.9\,s) lie inside FadeIn windows. The thresholds check that
+layout, timing and colours agree with Manim; they are not a demand for
+identical pixels, so deliberate improvements (D16) are allowed as long as the
+scene stays recognisably the same. The samples at 21.5\,s and 22.5\,s are the
+same final frame.
+Wrong-frame controls differ by a mean of 14 to 65, so the thresholds
+separate real regressions from antialiasing.
+
+%--------------------------------------------------------------------
+\section{Decisions log}
+%--------------------------------------------------------------------
+\begin{longtable}{@{}p{0.9cm}p{2.2cm}p{11.2cm}@{}}
+\toprule
+\# & Date & Decision and reason \\
+\midrule\endhead
+D1 & 2026-12-10 &
+  Keep the framework split into small targets; do not merge into one library.
+  Reason: pay-for-use, already enforced by \code{check\_deps.py} and size
+  probes. \\
+D2 & 2026-12-10 &
+  Feed \code{vk\_canvas} with generic drawing features only; keep Manim
+  specifics in Manito. Reason: other apps benefit; avoids forking. \\
+D3 & 2026-12-10 &
+  Primitives on SDF, arbitrary paths and glyphs on winding. Reason: the
+  winding pass cannot blend overlapping translucent fills. \\
+D4 & 2026-12-10 &
+  Text via glyph outlines, not MSDF. Reason: \code{Write} needs traceable
+  outlines and consistent layering (MSDF is composited last). \\
+D5 & 2026-12-10 &
+  \code{MathTex} v1 via external \code{latex} and \code{dvisvgm}. Reason:
+  installed, matches Manim, native layout is a large separate project. \\
+D6 & 2026-12-10 &
+  Video through an ffmpeg pipe first (pattern exists in Teleprompter), libav
+  later only if the pipe is a bottleneck. \\
+D7 & 2026-12-10 &
+  Modifying the \code{vk\_canvas} submodule is allowed, additive changes
+  only: small, tested, committed inside the submodule with its own
+  \code{git\_wrapper}, then the pointer is bumped in Manito. \\
+D8 & 2026-12-10 &
+  Confirms D5: \code{MathTex} v1 uses external \code{latex} and
+  \code{dvisvgm}; native layout stays in Phase~6. \\
+D9 & 2026-12-10 &
+  Initialise the font submodule from the local copy in
+  \code{pureFrameworkLibs/Vk\_Canvas\_Lb\_LAW} (pin \code{a792af8}). Done in
+  item A6. \\
+D10 & 2026-12-10 &
+  No fixed resolution or fps limit: both are parameters (8K120 allowed if
+  the user asks). 4K60 is the design reference and 1080p60 is a
+  preset. Reason: avoid designing readback and the video pipe twice. \\
+D11 & 2026-12-10 &
+  Each engine will get its own repository (submodule later). Until then,
+  engines live self-contained in their own directory (\code{anim/} has its own
+  \code{CMakeLists.txt}, C++17) and nothing is committed. Reason: avoid
+  history to rewrite when splitting. Update 2026-12-10: every engine now builds
+  standalone (phase log, ``Standalone CMake''). Dependencies resolve to
+  sibling directories, so each engine repository can be checked out next to
+  the others or have its dependencies set by cache variable. \\
+D12 & 2026-12-10 &
+  \code{Text} defaults to the fontconfig \code{serif} face
+  (\code{\$MANITO\_FONT} overrides). Reason: that is the face Manim's
+  \code{Text} resolved to in the reference render on this machine. \\
+D13 & 2026-12-10 &
+  Partial paths (A4) and the headless frame loop (A5) live in Manito
+  (\code{manito\_path}, \code{manito\_render}), not in \code{vk\_canvas}.
+  Reason: no framework change was needed to reach M3. Move them into the
+  framework only if another app wants them. Only \code{fillPolygons} (A2) was
+  added to the framework. \\
+D14 & 2026-12-10 &
+  Match Manim's behaviour where it affects the output: every \code{play} and
+  \code{wait} rounds up to whole frames at the output fps; \code{Create} uses
+  \code{smooth}; palette values follow Manim CE $\ge$0.18. (Its claim that a
+  mobject's updaters are suspended while it is animated is reversed by D16.)
+  Reason: verified against a real Manim render (section~\ref{sec:verify}). \\
+D15 & 2026-12-10 &
+  \emph{Superseded by D16.} Briefly, \code{FadeIn} did not suspend updaters, to
+  match Manim's render. Measured: a square's border during FadeIn had the
+  updater width in Manim, about twice Manito's old default. \\
+D16 & 2026-12-10 &
+  Updaters are never suspended (the \code{Suspension} mechanism and
+  \code{Anim::suspends\_updaters} are removed). Reason: Manim reverts a
+  mobject to its default stroke width while it is animated, so an arc is thin
+  while \code{Create} draws it and jumps to full width when it ends; a square
+  does the opposite during \code{FadeIn}. That is a flaw, and the user's goal
+  is a better tool, not a copy. Consequence: constant on-screen line width in
+  every frame. The M3 difference rises slightly (116-frame average 1.54 to
+  1.65, worst 4.10 at 18\,s, an arc being drawn) and stays inside the M3
+  thresholds; any later deliberate difference that does not must be recorded
+  as a decision here instead of loosening the thresholds silently. \\
+D17 & 2026-12-10 &
+  Ordered compositing and antialiased fills in \code{vk\_canvas}'s compute
+  pass; Manito renders through it (\code{FrameRenderer} \code{Path::Ordered},
+  default). Details, measurements and limits in ADR~0002 (supersedes ADR~0001).
+  Reason: the goal is a tool better than Manim, and Manim composites
+  translucent shapes in draw order with antialiased edges. Cost about 0.069\,s
+  a frame at 1080p (was 0.02\,s). The framework change is additive (group id
+  in record slot 18, legacy group 0) and is not committed yet (D11). \\
+D18 & 2026-12-10 &
+  \code{Text} is shaped with HarfBuzz when found at build time (optional,
+  \code{pkg-config harfbuzz}; the legacy-kern-table layout stays as fallback).
+  Reason: modern fonts keep kerning in GPOS, which FreeType's kern table never
+  sees, so \code{Text} had no kerning at all; Manim shapes through Pango. Test:
+  \code{tex\_text\_test} checks Fira Sans \emph{L,T} against HarfBuzz's
+  $-83$ units. The default font is unchanged (the system serif here is IPA
+  Mincho, whose Latin glyphs are fixed-width, which is why the title looks
+  evenly spaced; set \code{MANITO\_FONT} to another face for proportional spacing).
+  Size: unused \code{tex} stays 14272\,B, \code{Text} grows from 920352 to
+  928656\,B (HarfBuzz is a shared library). \\
+D19 & 2026-12-10 &
+  Split decisions from the user. Layout: each engine becomes a git submodule
+  inside an \code{engines} folder inside the framework, a complete refactor
+  that the user will do later. First engine: \code{anim}, but only after the
+  user has tested and played with the project. \code{tests/} stays in the
+  top-level Manito repo. Commit and push: \emph{not yet}; the pending
+  \code{vk\_canvas} changes (\code{fillPolygons}, group ids, ordered shader,
+  \code{setFillGrid}) and the font-engine submodule pin bump stay uncommitted
+  until the user says so. Supersedes the earlier open questions about repo
+  names and location.
+  \textbf{Done (P5.2, 2026-12-19; the author lifted the ``not yet'' of D11 and
+  D19 for the layout; still nothing committed or pushed).} The engines moved
+  with \code{git mv} into \code{engines/<name>} of the Manito repo (not inside
+  the framework); the submodule conversion is a later step (Morning actions).
+  Each engine is a standalone CMake project. Two cache variables find the rest:
+  \code{MANITO\_ENGINES\_DIR} (default: the parent of the engine) and
+  \code{MANITO\_FRAMEWORK\_DIR} (default: \code{../../framework}); \code{parte}
+  also takes \code{MANITO\_SCENES\_DIR} (the \code{scenes/} library, which
+  stays top-level). Siblings are added with \code{add\_subdirectory} guarded by
+  \code{if(NOT TARGET ...)}. Public includes stay \code{manito/<engine>/...}.
+  Every engine has a \code{README.md}; no root license file exists yet, so none
+  was copied. Checks: 20/20 ctest, all seven engines build alone, and the
+  Fibonacci frames are byte-identical to a build of the commit before the move.
+  Layout table: see section~\ref{sec:layout19}. \\
+D20 & 2026-12-19 &
+  Encoding on the NVIDIA GPU with HEVC at maximum quality (author's decision).
+  Measured on this laptop: \code{hevc\_nvenc} works (main10, rext 4:4:4, up to
+  7680x4320), \code{h264\_nvenc} works, \code{av1\_nvenc} fails (``No capable
+  devices found''). \emph{Upload file} (default):
+  \code{ffmpeg -f rawvideo -pix\_fmt rgba -s WxH -r FPS -i - -an -vf
+  pad=ceil(iw/2)*2:ceil(ih/2)*2 -c:v hevc\_nvenc -preset p7 -tune hq
+  -profile:v main10 -pix\_fmt p010le -rc vbr -cq 14 -b:v 0 -multipass fullres
+  -spatial-aq 1 -temporal-aq 1 -rc-lookahead 32 -bf 4 -b\_ref\_mode middle
+  -tag:v hvc1 -movflags +faststart out.mp4}. Every flag was checked with
+  \code{ffmpeg -h encoder=hevc\_nvenc} and a real 2\,s 1080p60 test encode
+  (\code{testsrc2}); the driver accepted all of them, so \emph{no flag was
+  dropped}. ffprobe: hevc, Main 10, \code{yuv420p10le}, tag \code{hvc1}.
+  \emph{Master} (\code{manito --master}): \code{-c:v hevc\_nvenc -preset p7
+  -tune lossless -profile:v rext -pix\_fmt gbrp -tag:v hvc1 -movflags
+  +faststart} (no pad filter). \code{gbrp} keeps RGB as planar 4:4:4: no
+  colour-matrix step, so decoded frames equal the rendered RGBA8 bit for bit
+  (\code{cmp} identical, PSNR \code{inf}). The requested
+  \code{yuv444p16le} is accepted by the driver but NVENC silently encodes
+  10 bits, and RGB$\to$YUV rounding is not invertible (PSNR 61--66\,dB, not
+  lossless), so it is not used; \code{yuv444p10le} and \code{yuv444p} (8 bit)
+  also work but are not lossless either. Encoder choice
+  (\code{--encoder auto|nvenc|x265|x264}): \code{auto} runs one tiny real test
+  encode per process (more reliable than listing \code{ffmpeg -encoders}) and
+  uses \code{hevc\_nvenc}, else \code{libx265} (\code{-crf 16 -preset slow
+  -pix\_fmt yuv420p10le -tag:v hvc1}; master: \code{lossless=1}, \code{gbrp}),
+  else \code{libx264} (old path: CRF 18, medium, yuv420p; master:
+  \code{libx264rgb -qp 0}). The CLI prints one line, e.g.\ \code{encoder:
+  hevc\_nvenc (HEVC Main10, cq 14)}. Frames below 144 px fall back to libx265
+  (NVENC HEVC minimum size, measured). \code{--crf} and the preset apply to
+  the x264 path only. Input precision: the renderer reads back RGBA8
+  (\code{readbackLastFrame}), so ffmpeg gets \code{rgba}; feeding
+  \code{rgba64le} needs a 16-bit readback, which is future work (the renderer
+  was not refactored). Measured on FibonacciSpiral 1080p60 (1382 frames):
+  x264 baseline 1.6\,MB, HEVC upload 5.1\,MB (1.78\,Mb/s), master 24.9\,MB;
+  upload vs master SSIM 0.99869, PSNR 48.28\,dB; x264 vs master SSIM 0.99748,
+  PSNR 45.62\,dB. Render time is bound by the renderer (about 64\,s on a
+  loaded machine for both x264 and NVENC). Tests: \code{video\_nvenc\_test}
+  (640x360, 30 frames: ffprobe hevc/Main 10/\code{yuv420p10le}/size; upload vs
+  master SSIM 0.99525, PSNR 40.87\,dB, sizes 183\,kB vs 3.67\,MB; master
+  decodes bit-exact; exit 77 without NVENC). \code{m3\_fibonacci} now renders
+  with \code{--encoder x264}: its thresholds were calibrated on the H.264 path
+  and the reference frames are decoded from Manim's H.264 file; the HEVC
+  upload (t=18\,s mean 5.47) and even \code{--master} (5.28) exceed
+  \code{MAX\_MEAN}~5.0 at one frame because exact RGB does not share the
+  reference's H.264 chroma loss. Thresholds were not loosened.
+  \emph{Release version (later):} runtime detection, AV1 on newer NVIDIA or
+  Intel hardware, HEVC otherwise, libx265 as fallback. \\
+D21 & 2026-12-19 &
+  Export in parts (author's decision): \code{manito render --parte K/N} writes
+  \code{.manitoparte} files (lossless RGBA8, zlib, SHA-256 per frame, manifest
+  with scene hash, settings, versions and GPU fingerprint; resumable after a
+  kill), \code{manito unir} verifies and encodes once with the D20 encoder.
+  The extension is one constant (\code{kExtension}). Byte layout, commands,
+  GPU selection (\code{--gpu}, X11 surface fallback for NVIDIA) and the
+  cross-GPU result (not identical, max diff 1, 1.375\,\% of pixels) are in
+  \code{docs/parte.tex}. Community mode (coordinate, help, verify by
+  identical copies) is future work, blocked by the cross-GPU difference. \\
+D22 & 2026-12-19 &
+  Default font and the Manim references (P5.1). \code{default\_font\_path()}
+  rejects dual-width, monospaced and CJK fonts (IPAMincho was the
+  \code{fc-match serif} answer and made the text look monospaced) and falls back
+  to a proportional face; \code{MANITO\_FONT} overrides. The Fibonacci reference
+  frames are Manim's (rendered with IPAMincho on this machine), not Manito's, so
+  they are kept and the M3 check pins the face through \code{MANITO\_FONT}
+  instead of loosening thresholds or regenerating them. Analytic glyph fill:
+  measured, not adopted (phase 7). \\
+\bottomrule
+\end{longtable}
+
+%--------------------------------------------------------------------
+\section{Open questions}\label{sec:open}
+%--------------------------------------------------------------------
+\begin{itemize}[nosep,label=\done]
+  \item Permission to modify \code{vk\_canvas}: granted, additive changes
+        only (D7).
+  \item External LaTeX for v1: confirmed (D8).
+  \item Initialise the font submodule from the local copy: confirmed (D9).
+  \item Quality target: no fixed cap; resolution and fps are parameters, 4K60
+        is the design reference (D10).
+\end{itemize}
+No blocking questions remain. Open for later:
+\begin{itemize}[nosep,label=\todo]
+  \item Move \code{FrameRenderer} and partial paths into \code{vk\_canvas}?
+        (Only if a second app wants them; D13.)
+  \item \emph{Answered (D19):} the reference frames and comparison script stay
+        in \code{tests/} of the top-level Manito repo, which is the only place
+        that links every engine.
+  \item \emph{Answered (D19):} \code{anim} goes first, after the user has tried
+        the project.
+\end{itemize}
+
+%--------------------------------------------------------------------
+\section{Phase log}\label{sec:log}
+%--------------------------------------------------------------------
+Append one entry per completed item: date, item id, evidence (test or probe
+name, size numbers), commit hash.
+
+\begin{longtable}{@{}p{2.2cm}p{1.5cm}p{7cm}p{3.4cm}@{}}
+\toprule
+Date & Item & Evidence & Commit \\
+\midrule\endhead
+2026-12-10 & P0 & Review done, roadmap written. & --- \\
+2026-12-10 & D7--D10 & Open questions resolved with the user; 4K target
+  adopted, later relaxed to no cap. Docs only, no code. & --- \\
+2026-12-10 & P2 anim v1 & \code{anim\_rate\_test}, \code{anim\_timeline\_test} (C++17,
+  \code{-Wall -Wextra} clean); added \code{tween}, updaters, \code{group},
+  \code{lagged\_start}; \code{anim\_tween\_test} passes (3/3 tests). Size probe
+  (\code{anim/dev/size/size.sh}, \code{-Os}, gc-sections): baseline app
+  linking the library without calling it 14272\,B; calling \code{smooth}
+  +224\,B; \code{Timeline}+\code{tween} +440\,B. & not committed (D11) \\
+2026-12-10 & A6 & Font submodule (and FreeType, msdfgen) initialised from the
+  local copy at \code{a792af8}. & not committed (D11) \\
+2026-12-10 & A2 & \code{Canvas::fillPolygons}; \code{canvas\_records\_test}
+  checks emitted records, holes, degenerate contours and clipping. Linked into
+  \code{manito}, absent from \code{render\_probe}. & not committed (D11) \\
+2026-12-10 & P2 path & \code{path\_path\_test}, \code{path\_svg\_path\_test}
+  pass. & not committed (D11) \\
+2026-12-10 & P3 scene, M1 & \code{scene\_scene\_test} (animation values at
+  known times, random access, updater suspension, frame rounding); PNG frames
+  via \code{manito --png-dir}. & not committed (D11) \\
+2026-12-10 & P5 tex & \code{tex\_svg\_doc\_test}, \code{tex\_text\_test},
+  \code{tex\_mathtex\_test} (real \code{latex} and \code{dvisvgm}).
+  & not committed (D11) \\
+2026-12-10 & P4 video, M2 & \code{video\_video\_test} (real ffmpeg, probed
+  with ffprobe); \code{FibonacciSpiral} at 1080p60: 1374$\to$1382 frames after
+  frame rounding, H.264, 22.5\,s to render. & not committed (D11) \\
+2026-12-10 & P2--P5 size probes & Per engine \code{dev/size/size.sh}, enabled by
+  \code{-DMANITO\_SIZE\_PROBES=ON} (probe at \code{-Os}, gc-sections, stripped).
+  Baseline (linked, not called) is 14272\,B for every engine. Calling:
+  path flatten 18736, svg 26960; tex text 920352, math 56064; video quality
+  14688, writer 22960; scene (build and render) 92608; render
+  (\code{FrameRenderer}) 122168\,B. The 920\,KB of \code{tex} text is the
+  bundled static FreeType (\code{freetype/libfreetype.a}), not Manito code
+  (about 2\,KB). & not committed (D11) \\
+2026-12-10 & A7 & \code{render\_blend\_probe} (GPU, Intel UHD TGL GT1) asserts six
+  cases: SDF over SDF and winding over SDF blend; translucent SDF over a winding
+  fill is hidden; overlapping winding fills do not stack and the earliest wins.
+  ADR~0001 written; creates \code{docs/decisions/}. 12 CTest tests pass.
+  & not committed (D11) \\
+2026-12-10 & Second review & Review of the final state: fixed off-screen edge
+  culling and whole-call NaN skip in \code{fillPolygons} (tests first), a
+  one-past-the-end shader array read, and the font engine rasteriser's push
+  block (5 values for a 7-value shader). Scene output bit-identical; 15/15 on
+  Intel and NVK. Open, documented in ADR~0002: group key after slot release,
+  32768-record cap, stale Android \code{coverage.spv}. & not committed (D11) \\
+2026-12-10 & Exact group slots & Probe row 13 (wide fill under 40 groups) failed
+  first; then multi-round shading (exact, 90\,s) and finally releasable slots plus
+  a cover list (54\,s, scene output bit-identical to the exact version). M3
+  timeouts raised to 900\,s (NVK is slower). \code{coverage.slang} no longer has a
+  group cap. & not committed (D11) \\
+2026-12-10 & Review, edge grid, second GPU & \code{/code-review high} on the
+  framework change found four defects, fixed test-first (legacy glyphs/triangles
+  hidden by later rects; clip culled winding edges; NaN input; message order).
+  \code{Renderer::setFillGrid} makes the edge grid a host choice (default 1,
+  Manito 4; probe row 12). Second GPU, NVIDIA RTX 3050 via NVK: probe passes and
+  a 1080p frame matches Intel within 2/765; NVK is about 9$\times$ slower so
+  the M3 test's 300\,s timeout is too short there. 15 CTest tests pass on Intel.
+  & not committed (D11) \\
+2026-12-10 & Font engine comparison & Throwaway experiment (not in the repo): the
+  same line (``Quadratic Formula\ldots'', Fira Sans, 1920$\times$1080) drawn as
+  Manito path fills and as \code{vk\_canvas} MSDF text, at 22, 64 and 220\,px
+  em. Edge quality looks equivalent at all three sizes. GPU time per frame with
+  the compute pass forced: path 38, 74, 192\,ms; MSDF about 0 above an empty
+  frame's 8.5\,ms. The path cost grows with glyph size (more touched pixels,
+  and each scans the winding cells to its right). Not adopted: MSDF quads are a
+  separate pipeline, so text could not interleave with ordered shapes (ADR~0002)
+  and cannot animate outlines (\code{Write}). Open lever: make the winding pass
+  cheaper (skip cell scans, or reuse the font engine's area-accumulation
+  rasteriser) before adding a second text mode. & not committed (D11) \\
+2026-12-10 & Text shaping (D18) & \code{tex\_text\_test} gains a GPOS kerning
+  check (failed before: no kerning); HarfBuzz shaping in \code{text\_glyphs}.
+  Full suite 15/15, M3 unchanged. Size probes: none 14272, text 928656, math
+  56064\,B. & not committed (D11) \\
+2026-12-10 & Ordered compositing (D17) & \code{canvas\_records\_test} asserts a
+  group id per \code{fillPolygons}/\code{polyline} call;
+  \code{render\_blend\_probe} asserts painter order for eight cases (stacking
+  fills, rect after fill, no joint double-blend, half-pixel edge coverage).
+  \code{coverage.slang} rewritten (groups, ordered merge with SDF runs, edge
+  supersampling); watched both tests fail first. Whole \code{QuadraticFormula}
+  render 16\,s $\to$ 54\,s (exact slot handling; 8 and 16 first-come slots dropped real pixels, see ADR~0002). M3 passes (worst mean 4.08, threshold 5.0); 15
+  CTest tests pass. ADR~0002. & not committed (D11) \\
+2026-12-10 & Antialiasing, D16 & Antialiasing checked against Manim (116
+  frames; sub-pixel shift search; brightness mass): no bias. Stroke width during
+  animation: matching Manim (D15) was reversed on the user's instruction that
+  the goal is better than Manim, not identical; updaters are never suspended
+  (D16). 116-frame score against Manim: average 1.65, worst 4.10. M3 samples 16
+  frames. \code{scene\_scene\_test} asserts constant width during Create and
+  FadeIn. 15 CTest tests pass. & not committed (D11) \\
+2026-12-10 & M3 script & \code{m3\_fibonacci} (30\,s, label \code{slow}) passes
+  on 14 frames; frame count 1382. 13 CTest tests pass. & not committed (D11) \\
+2026-12-10 & Determinism & \code{determinism} (about 9\,s): PNG frames at 0.5, 8,
+  14 and 22\,s byte-identical across two runs (the first with an empty
+  \code{MANITO\_CACHE}); 640$\times$360@30 clip identical in decoded-stream md5.
+  14 CTest tests pass. Skips (77) only when headless Vulkan is missing.
+  & not committed (D11) \\
+2026-12-10 & Second scene & \code{QuadraticFormula}: stroke-only B\'ezier
+  parabola, five \code{MathTex} pieces (\verb|\frac|, \verb|\sqrt|, \verb|\pm|,
+  subscripts), \code{Text}, backing rectangle under the text (ADR~0001),
+  \code{fade\_in(scale=)} on dots. It exposed two gaps, both fixed: no
+  \code{.animate.shift} (added \code{scene::shift} and \code{Transient::shift},
+  tested in \code{scene\_scene\_test}) and no \code{GREY\_B} in the palette.
+  \code{scene\_quadratic} checks 786 frames (13.1\,s) and exact pixels of the final
+  frame; 1080p60 renders in 14\,s. 15 CTest tests pass. & not committed (D11) \\
+2026-12-10 & Standalone CMake & \code{video}, \code{tex}, \code{scene},
+  \code{scenes} and \code{render} each configure, build and test in a clean
+  directory with \code{cmake -S <engine>} (video 1/1, tex 3/3, scene 1/1,
+  render 1/1 on the GPU; scenes builds, no tests of its own); \code{anim} and
+  \code{path} still pass (3/3 and 2/2); top-level 15/15. Font engine pin
+  confirmed on the remote. & not committed (D11) \\
+2026-12-10 & Backup & \code{\textasciitilde/backups/Manito-2026-12-10.tar.gz}
+  (26\,MB, includes \code{.git/config}), taken before the hardening work.
+  & --- \\
+2026-12-10 & M3 & Compared with Manim's render at 14 timestamps
+  (section~\ref{sec:verify}); 4K60 mp4 in 94\,s; 8K frame in 2.8\,s.
+  11/11 CTest tests pass. & not committed (D11) \\
+2026-12-19 & D20 NVENC & HEVC upload and lossless \code{--master} through
+  \code{hevc\_nvenc}, runtime fallback to libx265 and libx264,
+  \code{--encoder}; \code{video\_nvenc\_test} added; 16/16 CTest pass.
+  & not committed (D11) \\
+2026-12-19 & D21 parts & \code{parte/} module, \code{--parte}, \code{unir},
+  \code{--gpu}, \code{parte\_cmp}, X11 surface fallback; 4 new CTest tests;
+  cross-GPU frames differ by at most 1 (see known gaps). & not committed (D11) \\
+2026-12-19 & P5.4 & Phase~6: \code{manito -j N} (stripe workers, identical
+  frames to \code{-j1}; no speedup on the iGPU, 65\,s at every N) with
+  CTest \code{parallel\_render}; \code{Axes}, \code{FunctionGraph},
+  \code{path::sample\_adaptive}, scene \code{GraphDemo} with CTest
+  \code{path\_sample\_test} and \code{scene\_graph}. & not committed (D11) \\
+2026-12-19 & P5.3 & Export profile (\code{MANITO\_PROFILE=1}): 92\,\% of the
+  time is the GPU wait of the readback (coverage compute pass, framework);
+  frame reuse and an async ffmpeg writer; frames identical (8/8 parts).
+  Details and numbers in Phase~6. & not committed (D11) \\
+2026-12-19 & P5.1 & Phase~7: framework \code{e7bb0a0}, font engine
+  \code{c7e514a} as a submodule, link set shapes + \code{font\_core},
+  \code{tex/text.cc} over \code{vfe::OutlineCache}, font selection that rejects
+  monospaced/CJK, \code{tex\_font\_select\_test}, M3 pinned to the reference
+  face; Fibonacci export Intel 66.3 $\to$ 46.1\,s, NVIDIA 94.3 $\to$ 19.9\,s,
+  frames identical. 24 of 24 tests pass. Details in Phase~7 and D22. & not committed (D11) \\
+\bottomrule
+\end{longtable}
+
+%--------------------------------------------------------------------
+\section{How to resume after a context cleanup}
+%--------------------------------------------------------------------
+\begin{verbatim}
+cd /home/nerio/code/minervarr/Manito
+cat ROADMAP.tex                       # this file: position, rules, next action
+cat framework/vk_canvas/docs/ROADMAP.md
+cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build
+build/cli/manito --list
+build/cli/manito -q h -o fib.mp4 FibonacciSpiral     # 1080p60
+build/cli/manito --png fib.png --at 21.5 FibonacciSpiral
+cat framework/vk_canvas/docs/decisions/README.md
+./git_wrapper commit/push ...         # commits and pushes only; plain git for read-only
+\end{verbatim}
+Resume phrase: ``continue Manito'' means start at the \emph{Next action} in
+section~\ref{sec:current}.
+
+\end{document}

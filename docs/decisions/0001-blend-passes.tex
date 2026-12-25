@@ -1,0 +1,82 @@
+% SPDX-License-Identifier: AGPL-3.0-or-later
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{ADR 0001: Translucent compositing across the SDF and winding passes}
+\author{Manito}
+\date{2026-12-10 \quad Status: superseded by ADR 0002}
+
+\begin{document}
+\maketitle
+
+\section*{Context}
+\code{vk\_canvas} draws in two passes. Analytic SDF shapes (\code{rect},
+\code{rectOutline}, \code{polyline} capsules) go through the shape pipeline and
+blend in painter's order. Arbitrary paths and glyphs go through the
+compute-rasterised winding pass (\code{Canvas::fillPolygons}), which is
+composited \emph{above} the SDF layer. Roadmap item A7 asked what this does to
+translucent shapes. The probe is \code{engines/render/tests/render\_blend\_probe.cc}
+(CTest \code{render\_blend\_probe}, skipped with code 77 when no GPU is
+available).
+
+\section*{Measurements}
+Intel UHD Graphics (TGL GT1), 1000$\times$300 frame, black background,
+8-bit sRGB output, 50\,\% translucent red or blue over white or green.
+
+\begin{center}
+\begin{tabular}{@{}clll@{}}
+\toprule
+\# & Case (drawing order) & Observed RGB in the overlap & Result \\
+\midrule
+1 & SDF, then translucent SDF & 255 127 127 & blends, painter order \\
+2 & winding fill, then translucent SDF & 0 255 0 (pure fill) & SDF \textbf{hidden} \\
+3 & SDF, then translucent winding & 255 127 127 & blends \\
+4 & translucent winding, then same & 128 0 0 (equals one fill) & no stacking \\
+5 & opaque winding, then translucent winding & 0 255 0 & earlier fill wins \\
+6 & translucent winding, then opaque winding & 128 0 0 & earlier fill wins \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section*{Decision}
+Accept the framework behaviour for v1 and do not change \code{vk\_canvas} now.
+The test asserts the table above, so a framework change that alters any row
+fails \code{render\_blend\_probe} and sends us back to this record.
+Manito's scene renderer follows these rules:
+\begin{enumerate}[nosep]
+  \item Primitives that are exact axis-aligned rectangles (\code{axis\_rect})
+        use the SDF path. Everything else (arbitrary paths, glyphs) uses the
+        winding path.
+  \item A translucent SDF object must not be drawn over winding-filled content
+        it is meant to tint or hide (row 2). The shipped scene is safe because
+        its backing rectangle does not overlap earlier text.
+  \item Overlapping winding fills do not composite: the earliest drawn fill
+        covers the others (rows 4--6), which is the reverse of painter order.
+        Scenes must not rely on translucent or z-ordered overlap between
+        winding-filled mobjects.
+\end{enumerate}
+
+\section*{Consequences and follow-ups}
+\begin{itemize}[nosep]
+  \item Not a problem for \code{FibonacciSpiral} (M3 holds). It limits later
+        scenes: a text label with a translucent box drawn over it, or
+        overlapping translucent glyph fills (for example a fading
+        \code{Write} on top of text).
+  \item If a scene needs row 2, port \code{useFrontShapes()} from the WIP
+        branch (roadmap item A1), which adds an SDF layer above the winding
+        fills. That is a small additive framework change (rule~7 of the
+        roadmap) and should be done on demand, with a test.
+  \item Rows 4--6 have no cheap fix on our side. Fixing them means changing the
+        winding compositor and is out of scope until a scene needs it.
+  \item The second scene (closure item) should deliberately try to hit these
+        limits so that they are known and not assumed.
+  \item Measured on one GPU and driver. If results differ elsewhere, record
+        them here.
+\end{itemize}
+\end{document}

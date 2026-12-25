@@ -1,0 +1,143 @@
+% SPDX-License-Identifier: AGPL-3.0-or-later
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{ADR 0002: Ordered compositing and antialiased fills}
+\author{Manito}
+\date{2026-12-10 \quad Status: accepted (supersedes ADR 0001)}
+
+\begin{document}
+\maketitle
+
+\section*{Context}
+ADR 0001 measured that \code{vk\_canvas} composites the SDF shape quads below
+the compute layer and that overlapping winding fills do not stack (the nearest
+edge, not the latest draw, picked the colour). The goal of Manito is a tool
+that is \emph{better} than Manim, and Manim composites translucent shapes in
+draw order. A second defect surfaced while checking the result: the compute
+pass sampled each pixel once, so every winding fill (dots, polygons, glyphs)
+had hard, stair-stepped edges while strokes were smooth. The earlier
+antialiasing check compared total brightness and sub-pixel offsets and could
+not see it.
+
+\section*{Decision}
+Change the compute pass of \code{vk\_canvas} (\code{coverage.slang}) and let
+Manito render everything through it.
+\begin{enumerate}[nosep]
+  \item Each curve record carries a draw-group id in slot 18.
+        \code{Canvas::fillPolygons} gives all records of one call one id;
+        \code{Canvas::polyline} does the same for its capsules. Legacy records
+        (glyphs, \code{rect}, \code{triangle}) keep group 0.
+  \item Winding is summed per group. A group's coverage is the share of
+        sub-samples with non-zero winding. Groups are composited in draw order
+        and merged with the SDF records by record index, so a rect drawn after
+        a fill lands on top of it. Group 0 keeps the old behaviour (one slot,
+        nearest crossing picks the colour, composited on top).
+  \item The capsules of one stroke form a run whose alpha is the maximum of its
+        members, so a translucent stroke is not blended twice at a joint.
+  \item Winding fills are antialiased adaptively. A pixel can be partly
+        covered only if some winding curve's bounding box touches it; all other
+        pixels are exactly inside or outside, so one centre sample is exact.
+        Touched pixels use a $4\times4$ grid.
+  \item \code{FrameRenderer::render} takes a \code{Path}. \code{Ordered}
+        (default) leaves \code{Canvas::useShapes} off; \code{Fast} keeps the
+        old shape-quad path for callers that do not need ordering.
+\end{enumerate}
+
+\section*{Measured}
+\code{render\_blend\_probe} (Intel UHD TGL GT1, 8-bit sRGB) now asserts painter
+order:
+\begin{center}
+\begin{tabular}{@{}clll@{}}
+\toprule
+\# & Case & RGB in the overlap & ADR 0001 \\
+\midrule
+1 & rect, then translucent rect & 255 127 127 & same \\
+2 & fill, then translucent rect & 0 127 127 & hidden (0 255 0) \\
+3 & rect, then translucent fill & 255 127 127 & same \\
+4 & two translucent fills & 191 0 0 & 128 0 0 \\
+5 & opaque fill, translucent fill after & 127 127 0 & 0 255 0 \\
+6 & translucent fill, opaque fill after & 0 255 0 & 128 0 0 \\
+7 & translucent L stroke, at the joint & 255 127 127 & double-blended \\
+8 & fill edge on a half pixel & about half coverage & 0 or 255 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Cost: \code{QuadraticFormula} at 1920$\times$1080, 786 frames, whole render
+16\,s with the old shader, 27\,s with grouping and ordering only, 45\,s with
+edge supersampling and 8 slots (48\,s before the per-pixel candidate list,
+output bit-identical), 51\,s with 16 first-come slots (inexact), 90\,s with an always-rounds
+fallback, 54\,s with releasable slots as shipped (about 0.069\,s a frame). Most of the added time is the
+$4\times4$ grid on touched pixels.
+
+\section*{Review (2026-12-10)}
+A code review of the framework change found four defects, all fixed with a test
+that failed first: the legacy slot's key was lowered by the lowest record it
+crossed, so later rects hid glyphs and triangles (probe row 11); and
+\code{fillPolygons} culled edge records at a clip, which breaks the winding
+ray (it now clips each contour geometrically), accepted NaN corners, and
+printed its success message early. The review's grid-size point is resolved:
+\code{Renderer::setFillGrid(n)} (default 1, the old single centre sample and
+cost) sets an $N\times N$ grid; \code{FrameRenderer} asks for 4 (probe row 12).
+Still open: committing the font-engine shader together with a submodule pin bump.
+
+\section*{Second review (2026-12-10, final state)}
+Fixed: \code{fillPolygons} no longer emits edges wholly above, below or left of
+the screen (they only fill the 256-entry winding cells of tile row 0) and
+skips the whole call when any point is non-finite; a local array in the shader
+was read one past its end when a tile held 256 curves (now 257 entries); and the
+font engine's own \code{CurveRasterizer} pushed 5 values to a shader that reads
+7 (now 7, always running the winding pass with grid 1). Not changed, with
+reasons: a group that releases a slot and re-opens later gets the later
+record's draw-order key, which can misorder it only against an SDF record
+drawn between its records; \code{uploadCurves} truncates at 32768 records
+(unchanged, now easier to reach with big polygon sets); group 0 still paints
+above everything (documented at the API); the tracked Android
+\code{coverage.spv} is stale until rebuilt. Scene output after the fixes is
+bit-identical, the probe passes on both GPUs, 15/15 tests pass.
+
+\section*{Second GPU (2026-12-10)}
+The probe (all rows) and the whole suite's picture tests also ran on an NVIDIA
+GeForce RTX 3050 through the NVK driver (\code{VK\_ICD\_FILENAMES}). Rows match
+Intel to one level of rounding, and a full 1080p \code{QuadraticFormula} frame
+differs from the Intel render by at most 2 on the 0--765 scale (mean 0.0006).
+NVK is much slower here (determinism test 79\,s against 9\,s), so the 300\,s
+timeout of \code{m3\_fibonacci} is not enough on it; that is speed, not output.
+
+\section*{Limits and follow-ups}
+\begin{itemize}[nosep]
+  \item Group slots. A group takes a transient slot when the pixel's rightward
+        ray first crosses it and gives it back as soon as its running winding
+        returns to 0, which is exact because winding is additive. Slots
+        therefore hold only the groups open at that moment (8 are enough for
+        text rows, where a glyph closes before the next opens). The groups left
+        with a non-zero winding go to a cover list of 8. If either fills up
+        (deeply nested fills), that pixel is shaded in rounds: each round
+        presets the next 7 groups in draw order, paints them with the SDF runs
+        of its window, and the next round paints on top (up to 64 rounds). This
+        is exact; it only costs time. An earlier build with 16 first-come slots
+        dropped real pixels on \code{QuadraticFormula} (wide fill under many
+        glyph groups); probe rows 10 and 13 reproduce it and now pass, and the
+        scene output equals the exact multi-round result bit for bit.
+  \item Group coverage is composited as a fraction (the usual approximation of
+        antialiased painter's algorithm); two shapes sharing an edge show a
+        faint seam, as in any such rasteriser.
+  \item The SDF pass still evaluates at the pixel centre. Their smoothstep is a
+        one-pixel filter, but it is wider than the exact box filter.
+  \item The CPU reference \code{coverage\_test} mirrors the winding functions,
+        which are unchanged. Grouping and ordering are covered by the GPU probe
+        only.
+  \item A pixel keeps at most 48 candidate curves for its sub-samples; a busier
+        row falls back to rescanning per sample. Both paths give the same
+        probe result (row 9 of \code{render\_blend\_probe}, also checked with
+        the limit set to 4 and to 200).
+  \item Remaining cost is the $4\times4$ grid on touched pixels; fewer samples
+        or a tighter edge test are the levers if 4K needs it.
+\end{itemize}
+\end{document}
