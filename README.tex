@@ -83,10 +83,10 @@ old path (monorepo Manito) & new location \\
 CMakeLists.txt, scenes/, engines/*/\{include,src,CMakeLists.txt\} & src\_Manito (same paths) \\
 cli/ (the \texttt{manito} command line), packaging/ & test\_Manito/cli, test\_Manito/packaging (refactor 2026-12-26: developer tool) \\
 framework/archive\_engine (submodule) & removed 2026-12-26 (unused by the build) \\
-framework/app\_shell (submodule, unused by build) & removed; it now lives in src\_VkCanvasLbLaw/app\_shell \\
+framework/app\_shell (submodule, unused by build) & removed; it now lives in src\_VulkanCanvas/app\_shell \\
 engines/\emph{/tests/, engines/}/dev/size/, tests/ & test\_Manito (same paths; root CMakeLists.txt builds everything and registers all tests) \\
 README.md, ROADMAP.tex, REFACTOR\_ROADMAP.tex, docs/, engines/*/README.md & doc\_Manito (same paths) \\
-Vk\_Canvas\_Lb\_LAW / vulkan\_font\_engine / vk\_compute siblings & ../src\_VkCanvasLbLaw / ../src\_VulkanFontEngine / ../src\_VkCompute (variables VK\_CANVAS\_DIR, FONT\_ENGINE\_DIR, VKC\_DIR still override) \\
+Vk\_Canvas\_Lb\_LAW / vulkan\_font\_engine / vk\_compute siblings & ../src\_VulkanCanvas / ../src\_VulkanFontEngine / ../src\_VulkanCompute (variables VK\_CANVAS\_DIR, FONT\_ENGINE\_DIR, VKC\_DIR still override) \\
 \end{longtable}
 }
 
