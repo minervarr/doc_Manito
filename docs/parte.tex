@@ -114,9 +114,9 @@ does not help here: see the next point.
 \paragraph{Surface.} The NVIDIA proprietary driver (620.85.02) does not offer
 \code{VK\_EXT\_headless\_surface}, which the framework's offline renderer uses
 (Mesa provides it). With NVIDIA selected, \code{manito\_render} now falls back to
-an unmapped X11 window as swapchain surface (\code{engines/render/src/x11\_surface.cc};
+an unmapped X11 window as swapchain surface (\code{test\_Manito/x11/x11\_surface.cc};
 needs a display such as XWayland; nothing is shown or presented).
-\code{MANITO\_SURFACE=x11} forces it on any GPU. A headless server with only the
+\code{MANITO\_SURFACE=platform} forces it on any GPU. A headless server with only the
 NVIDIA driver cannot render until the driver or the framework changes.
 
 \section{Cross-GPU determinism: result}

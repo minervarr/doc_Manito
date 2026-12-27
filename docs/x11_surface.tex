@@ -1,0 +1,15 @@
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=2cm]{geometry}
+\title{Manito: the X11 surface for drivers without VK\_EXT\_headless\_surface}
+\begin{document}\maketitle
+The frame renderer is headless. Some drivers (NVIDIA proprietary) lack the headless surface extension; on Linux an
+unmapped X11 window serves as swapchain surface. It is per platform, so it is not in \texttt{src\_Manito}.
+\begin{enumerate}
+\item Copy \texttt{test\_Manito/x11/} into the application.
+\item Compile it with \texttt{MANITO\_HAVE\_X11} and \texttt{VK\_USE\_PLATFORM\_XLIB\_KHR}, link \texttt{libX11}.
+\item Link it whole (\texttt{\$<LINK\_LIBRARY:WHOLE\_ARCHIVE,...>}): \texttt{x11\_install.cc} registers the surface from a
+static initialiser, through \texttt{manito::render::fallback\_surface()} in \texttt{manito/render/surface.hh}.
+\end{enumerate}
+Another system installs its own \texttt{SurfaceProvider} the same way. \texttt{MANITO\_SURFACE=platform} forces it.
+\end{document}
