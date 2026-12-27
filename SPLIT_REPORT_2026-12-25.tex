@@ -1,0 +1,44 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}\usepackage[utf8]{inputenc}\usepackage[margin=1.8cm]{geometry}\usepackage{fvextra}
+\title{Manito: report of the split into src\_, doc\_ and test\_}\date{2026-12-25}
+\begin{document}\maketitle
+Historical record, in Spanish, as written that day: what was compared before and after, what passed, what was
+\textbf{not} tested and what was left to decide. Names and paths are those of that date and may have changed since.
+Lines about credentials and personal data were left out.
+\begin{Verbatim}[breaklines,breakanywhere,fontsize=\footnotesize]
+PRUEBA DE DIVISION Manito -> src_Manito / doc_Manito / test_Manito   (2026-12-25)
+Origen: ~/code/minervarr/Manito (HEAD 10aebfd, 152 ficheros versionados incl. 2 submodulos), copiado sin build/.git a _scratch/orig_Manito. Original no tocado.
+Destino: ~/pkg_t30/split/minervarr/{src,doc,test}_Manito, git init -b main, 1 commit "initial import" cada uno (git_wrapper), sin remoto ni push.
+
+1. ARBOL Y CONTEOS (ficheros versionados)
+src_Manito  : .gitignore .gitmodules CMakeLists.txt cli/ scenes/ packaging/arch/PKGBUILD engines/{anim,path,tex,scene,render,video,parte}/{CMakeLists.txt,include,src} + gitlink framework/archive_engine (submodulo)
+doc_Manito  : README.md (con cabecera de equivalencias de rutas), ROADMAP.tex, REFACTOR_ROADMAP.tex, docs/ (fonts, parte, decisions/2), engines/*/README.md (7)
+test_Manito : CMakeLists.txt (raiz, construye todo), .gitignore, tests/ (python + 16 PNG de referencia), engines/*/tests/, engines/*/dev/size/ (sondas de tamano)
+Cuentas: 150 originales no-submodulo = 149 + 1 .pyc (__pycache__, descartado a proposito) ; 2 submodulos tratados abajo. Nuevos: CMake de test, 2 .gitignore (test), cabecera README.
+
+2. SUBMODULOS (decision)
+- framework/archive_engine: submodulo de https://github.com/minervarr/src_ArchiveEngine.git, gitlink af4fa59 = git ls-remote HEAD (= HEAD local de src_ArchiveEngine). Mismo camino.
+- framework/app_shell: en el original apuntaba a https://github.com/minervarr/app_shell (repo suelto, NO a Vk_Canvas_Lb_LAW). Ningun CMake de Manito lo usa (MANITO_FRAMEWORK_DIR es una variable sin consumidores; ni siquiera archive_engine se compila). Decision: SE ELIMINA el submodulo (no hay nada que referenciar); app_shell vive ahora en src_VkCanvasLbLaw/app_shell. Si algun dia se necesita: variable con default ../src_VkCanvasLbLaw. A confirmar.
+- Motores por variable con hermano (solo cambia el defecto; override intacto): VK_CANVAS_DIR=../src_VkCanvasLbLaw, FONT_ENGINE_DIR=../src_VulkanFontEngine, VKC_DIR=../src_VkCompute (antes Vk_Canvas_Lb_LAW, vulkan_font_engine, vk_compute). tools/ del original estaba vacio (min_text_size vive en src_VulkanFontEngine/tools; no se usa aqui).
+
+3. EDICIONES EN src
+Quitados los bloques de tests/sondas de los CMake de engines (anim,path,tex,scene,video,render,parte) y del raiz (canvas_records_test + 5 tests python; enable_testing/MANITO_BUILD_TESTS); targets render_probe y parte_cmp (herramientas de prueba) pasan a test_ con el mismo nombre; opcion MANITO_SIZE_PROBES pasa a test_ (targets size_<motor>_<sonda>, apagada por defecto). PKGBUILD: ya no instala README.md (esta en doc_) y comentario actualizado. LICENSE: el original NO tiene LICENSE (solo cabeceras SPDX AGPL-3.0-or-later); NO se invento; el submodulo archive_engine trae la suya.
+test_Manito: cache MANITO_SRC_DIR (../src_Manito, FATAL_ERROR claro: probado con /nonexistent), MANITO_DOC_DIR (informativa, ningun test la lee), MANITO_VKCANVAS_TEST_DIR (../test_VkCanvasLbLaw: canvas_records_test.cc vivia en Vk_Canvas_Lb_LAW/core/tests, ahora esta ahi; fichero identico). add_subdirectory(src_Manito); mismos nombres de target y test.
+
+4. CTEST (Debug, Ninja, GPU Vulkan real, ffmpeg, latex, dvisvgm, slangc presentes; -j1, 3 corridas cada uno)
+Test                    baseline x3   reparto x3
+canvas_records_test, m3_fibonacci, determinism, scene_quadratic, scene_graph, parallel_render, anim_rate/timeline/tween_test, path_path/svg_path/sample_test, tex_svg_doc/text/mathtex/font_select/exact_coverage_test, scene_scene_test, render_blend_probe, video_video_test, video_nvenc_test, parte_format/join/resume/reject_test
+                         25/25 Passed  25/25 Passed   (ninguno skipped, ninguno intermitente)
+Mismo conjunto (25), mismos resultados. Tiempos totales baseline 187/155/119 s, reparto 212/119/119 s.
+Baseline con VK_CANVAS_DIR/FONT_ENGINE_DIR/VKC_DIR apuntando a los originales ~/code/minervarr (solo lectura); reparto con los hermanos nuevos src_* (por defecto).
+
+5. DOCS: latexmk -lualatex en copia privada: REFACTOR_ROADMAP, docs/fonts, docs/parte, decisions/0001 y 0002 compilan (rc 0) igual en original y doc_. ROADMAP.tex falla IGUAL en ambos (rc 12, "Missing $ inserted" linea del log 649): fallo previo del original, no del reparto.
+
+7. NO COMPROBADO
+Android (Manito no tiene parte Android), Windows, otras GPU (solo la de esta maquina; video_nvenc_test paso porque hay NVIDIA/NVENC aqui), reconstruccion desde GitHub (los submodulos src_* se resolvieron localmente; la URL real aun depende de que los repos esten publicados), PKGBUILD/makepkg no ejecutado.
+
+8. CAMBIOS EN ORIGINAL/CONSUMIDORES
+Original: sustituir por src_Manito (+ submodulo src_ArchiveEngine), retirar tests y submodulo app_shell. Cualquier script que construya Manito con checkouts Vk_Canvas_Lb_LAW/vulkan_font_engine/vk_compute debe pasar -D... o renombrar los hermanos. El PKGBUILD espera MANITO_SRC=src_Manito. CI/tests: usar test_Manito. Decisiones a confirmar: eliminar app_shell; README unica linea sin ser .tex; ROADMAP.tex no compila (previo); sondas de tamano en test_.
+
+\end{Verbatim}
+\end{document}
